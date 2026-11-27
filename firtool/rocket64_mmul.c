@@ -4,7 +4,19 @@
 
 static volatile uint64_t memory_words[4] __attribute__((aligned(64)));
 
+#ifdef ROCKET64_MMUL_SHORT
+enum { MATRIX_SIZE = 4, MATRIX_ROUNDS = 1 };
+#define MATRIX_LAST_LABEL "matrix last element"
+static const uint64_t matrix_first = UINT64_C(1562);
+static const uint64_t matrix_last = UINT64_C(20618);
+static const uint64_t matrix_checksum = UINT64_C(0x55cc69142cec69e3);
+#else
 enum { MATRIX_SIZE = 16, MATRIX_ROUNDS = 8 };
+#define MATRIX_LAST_LABEL "matrix C[15][15]"
+static const uint64_t matrix_first = UINT64_C(118408);
+static const uint64_t matrix_last = UINT64_C(114504);
+static const uint64_t matrix_checksum = UINT64_C(0x7c4069f402f40058);
+#endif
 static volatile uint64_t matrix_a[MATRIX_SIZE][MATRIX_SIZE];
 static volatile uint64_t matrix_b[MATRIX_SIZE][MATRIX_SIZE];
 static volatile uint64_t matrix_c[MATRIX_SIZE][MATRIX_SIZE];
@@ -97,9 +109,10 @@ static int run_matrix_multiply(uint64_t *aggregate_result) {
              MATRIX_ROUNDS);
   }
 
-  if (check("matrix C[0][0]", matrix_c[0][0], UINT64_C(118408)) ||
-      check("matrix C[15][15]", matrix_c[15][15], UINT64_C(114504)) ||
-      check("matrix aggregate", aggregate, UINT64_C(0x7c4069f402f40058)))
+  if (check("matrix C[0][0]", matrix_c[0][0], matrix_first) ||
+      check(MATRIX_LAST_LABEL, matrix_c[MATRIX_SIZE - 1][MATRIX_SIZE - 1],
+            matrix_last) ||
+      check("matrix aggregate", aggregate, matrix_checksum))
     return 1;
 
   *aggregate_result = aggregate;

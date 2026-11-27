@@ -377,6 +377,20 @@ inline NativeParallelPlan nativeParallelPlan(Graph& graph, const std::vector<siz
     return plan;
 }
 
+inline void Graph::emitNative(const std::string& path, unsigned chunkSize, unsigned threads,
+                              bool memoizeDeltas, unsigned splitChunks,
+                              bool hostOverlap, bool balanceLanes) {
+    memoizeDeltas = memoizeDeltas && std::none_of(nodes.begin(), nodes.end(), [](const Node& node) {
+        return node.hostEffect();
+    });
+    if (memoizeDeltas) {
+        if (!chunkSize) chunkSize = 512;
+        attributes.push_back({"", "native.guard_chunk_calls", "1"});
+    }
+    emit(path, chunkSize, threads, hostOverlap, balanceLanes,
+         memoizeDeltas, memoizeDeltas, memoizeDeltas, splitChunks);
+}
+
 inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned threads, bool hostOverlap,
                         bool balanceLanes, bool memoizeChunks, bool memoizeNextWords, bool memoizeDeltas,
                         unsigned splitChunks) {
@@ -768,14 +782,18 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
                 groupCommitMasks[group][lane/64] |= uint64_t(1) << (lane%64);
             }
         }
-        const bool cachedStateTransactions=writeTracking&&threads>1&&!option("native.uncached_state_transactions")&&
+        const bool cacheStateUpdates=writeTracking&&!option("native.uncached_state_transactions")&&
             std::all_of(states.begin(),states.end(),[](const auto& state){return state.clock<0;});
+        const bool cachedStateTransactions=cacheStateUpdates&&threads>1;
+        // Quiet-event advancement can update a history word outside commit.
+        const bool cachedScalarState=cacheStateUpdates&&threads==1&&!states.empty()&&!quietEvents;
         struct StateGroup {
             unsigned lane; std::vector<size_t> updates; std::set<size_t> words; size_t chunk;
             std::vector<Value> triggers,resets; bool alwaysActive=false;
+            std::vector<std::pair<size_t,size_t>> sparseWords;
         };
         std::vector<StateGroup> stateGroups;
-        if(cachedStateTransactions) {
+        if(cachedStateTransactions||cachedScalarState) {
             // Updates sharing any word must remain in one transaction group.
             // Other groups commute because all operands read the current bank.
             std::vector<size_t> parent(states.size());
@@ -790,11 +808,12 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
             for(size_t i=0;i<states.size();++i)components[root(i)].push_back(i);
             using StateCondition=std::pair<Value,Value>;
             std::map<std::pair<unsigned,std::vector<StateCondition>>,size_t> last;
+            const size_t groupWords=std::min(chunkSize,64u);
             for(const auto& [identity,updates]:components) {
-                auto lane=parallel.states[updates.front()];std::set<size_t> words;
+                auto lane=cachedScalarState?0u:parallel.states[updates.front()];std::set<size_t> words;
                 std::set<StateCondition> conditions;
                 for(auto i:updates) {
-                    if(parallel.states[i]!=lane)throw std::runtime_error("state transaction has multiple writer lanes");
+                    if(!cachedScalarState&&parallel.states[i]!=lane)throw std::runtime_error("state transaction has multiple writer lanes");
                     for(auto bit:states[i].bits)words.insert(owner(bit));
                     conditions.emplace(resolved(states[i].trigger),resolved(states[i].reset));
                 }
@@ -802,7 +821,7 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
                 // apart: one hot predicate must not invalidate unrelated words.
                 auto key=std::make_pair(lane,std::vector<StateCondition>(conditions.begin(),conditions.end()));
                 auto found=last.find(key);auto group=found==last.end()?size_t(-1):found->second;
-                if(group==size_t(-1)||stateGroups[group].words.size()+words.size()>chunkSize) {
+                if(group==size_t(-1)||stateGroups[group].words.size()+words.size()>groupWords) {
                     group=stateGroups.size();last[key]=group;
                     stateGroups.push_back({lane,{},{},dirtyChunkCount++});
                 }
@@ -811,6 +830,7 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
             }
             for(auto& group:stateGroups) {
                 std::sort(group.updates.begin(),group.updates.end());
+                if(cachedScalarState)continue;
                 std::set<Value> triggers,resets;
                 for(auto i:group.updates) {
                     auto trigger=resolved(states[i].trigger);
@@ -825,6 +845,40 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
                 group.triggers.assign(triggers.begin(),triggers.end());
                 group.resets.assign(resets.begin(),resets.end());
             }
+        }
+
+        // Single unconditional writers can publish individual cached next words.
+        // Their inactive bank only needs last cycle's changed words plus any
+        // newly changed payloads. Ordered/conditional writers keep group copies.
+        std::map<size_t,std::map<size_t,uint64_t>> statePayloads;
+        size_t sparseStateGroups = 0;
+        if(cachedStateTransactions&&memoizeNextWords&&!quietEvents)for(size_t index=0;index<stateGroups.size();++index) {
+            auto& group = stateGroups[index];
+            if(group.words.size()>64)continue;
+            std::map<size_t,size_t> writers;
+            auto recordWriters = [&](size_t update) {
+                const auto& state = states[update];
+                if(number(resolved(state.trigger))!=1||!state.reset.empty())return false;
+                for(size_t offset=0;offset<state.bits.size();offset+=64) {
+                    const auto width=std::min<size_t>(64,state.bits.size()-offset);
+                    const auto target=state.bits[offset], next=resolve(state.next[offset]);
+                    if(next<2)return false;
+                    const auto word=owner(target), producer=owner(next);
+                    if(nodes[producer].name!="native_next_word"||nodes[word].width!=width||
+                       nodes[producer].width!=width||lane(target)||lane(next)||chunkOf[producer]<0||
+                       !std::binary_search(taskChunks[group.lane].begin(),taskChunks[group.lane].end(),size_t(chunkOf[producer])))
+                        return false;
+                    for(size_t bit=0;bit<width;++bit)
+                        if(state.bits[offset+bit]!=target+bit||resolve(state.next[offset+bit])!=next+bit)return false;
+                    if(!writers.emplace(word,producer).second)return false;
+                }
+                return true;
+            };
+            if(!std::all_of(group.updates.begin(),group.updates.end(),recordWriters)||writers.size()!=group.words.size())continue;
+            group.sparseWords.assign(writers.begin(),writers.end());
+            ++sparseStateGroups;
+            for(size_t word=0;word<group.sparseWords.size();++word)
+                statePayloads[group.sparseWords[word].second][index]|=uint64_t(1)<<word;
         }
 
         std::map<int64_t,std::map<size_t,uint64_t>> chunkInputs;
@@ -850,13 +904,18 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
                     for(auto bit:resolved(*value))if(bit>1)
                         chunkInputs[transactionChunks[group]][owner(bit)]|=uint64_t(1)<<lane(bit);
         for(const auto& group:stateGroups) {
+            if(!group.sparseWords.empty())continue;
             // Include committed words: after a bank switch, a changed word
             // forces one preparation to bring the other bank up to date.
-            for(auto word:group.words)chunkInputs[group.chunk][word]|=mask(nodes[word].width);
-            for(auto i:group.updates)
+            if(cachedStateTransactions)
+                for(auto word:group.words)chunkInputs[group.chunk][word]|=mask(nodes[word].width);
+            for(auto i:group.updates) {
                 for(const auto* value:{&states[i].next,&states[i].reset,&states[i].resetValue})
                     for(auto bit:resolved(*value))if(bit>1)
                         chunkInputs[group.chunk][owner(bit)]|=uint64_t(1)<<lane(bit);
+                if(cachedScalarState)for(auto bit:resolved(states[i].trigger))if(bit>1)
+                    chunkInputs[group.chunk][owner(bit)]|=uint64_t(1)<<lane(bit);
+            }
         }
         std::map<size_t,std::map<size_t,uint64_t>> chunkConsumers;
         if (memoizeDeltas) for (const auto& [chunk,inputs]:chunkInputs)
@@ -1199,15 +1258,19 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
             for(unsigned lane=0;lane<taskChunks.size();++lane)
                 for(auto chunk:taskChunks[lane])chunkLane.at(chunk)=lane;
         }
-        auto emitInvalidation = [&](size_t producer,const std::string& delta,int rootLane=-1) {
+        auto emitInvalidations = [&](size_t producer,const std::string& delta,int rootLane=-1) {
             auto consumers=chunkConsumers.find(producer);
             if (consumers==chunkConsumers.end()) return;
-            output << "if(" << delta << ") {\n";
             for (const auto& [chunk,bits]:consumers->second) {
                 if(rootLane>=0&&chunkLane.at(chunk)!=unsigned(rootLane))continue;
                 if(bits!=mask(nodes[producer].width))output << "if(" << delta << " & " << bits << "ull) ";
                 output << "__cpphdl_dirty[" << chunk << "].pending[0] = __cpphdl_dirty[" << chunk << "].pending[1] = true;\n";
             }
+        };
+        auto emitInvalidation = [&](size_t producer,const std::string& delta,int rootLane=-1) {
+            if (!chunkConsumers.count(producer)) return;
+            output << "if(" << delta << ") {\n";
+            emitInvalidations(producer,delta,rootLane);
             output << "}\n";
         };
         if(memoizeDeltas) {
@@ -1225,8 +1288,11 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
                           "if(delta & consumer.bits) __cpphdl_dirty[consumer.chunk].pending[0] = __cpphdl_dirty[consumer.chunk].pending[1] = true;\n"
                           "}\n}\nvoid __cpphdl_invalidate_state() noexcept {\n"
                           "for(auto& chunk:__cpphdl_dirty) chunk.pending[0]=chunk.pending[1]=true;\n";
-                for(const auto& group:stateGroups)
-                    output << "__cpphdl_pending_" << group.lane << ".state_bank_dirty" << group.chunk << "=true;\n";
+                if(cachedStateTransactions)for(const auto& group:stateGroups) {
+                    output << "__cpphdl_pending_" << group.lane;
+                    if(group.sparseWords.empty())output << ".state_bank_dirty" << group.chunk << "=true;\n";
+                    else output << ".state_payload_dirty" << group.chunk << '=' << mask(group.sparseWords.size()) << "ull;\n";
+                }
                 output << "}\n";
                 std::map<size_t,size_t> inputs;
                 for(const auto& [producer,route]:rootRoutes)if(nodes[producer].op=="input")inputs.emplace(producer,inputs.size());
@@ -1269,8 +1335,12 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
                               "__cpphdl_dirty[chunk].pending[0]=__cpphdl_dirty[chunk].pending[1]=true;\n"
                               "dirty &= dirty-1;\n}\n});\n}\nuint64_t __cpphdl_pending_root_work(bool commit=false) const {\nuint64_t work = " << inputs.size() << ";\nif(commit) {\n";
                     if(cachedStateTransactions) {
-                        for(const auto& group:stateGroups)
-                            output << "if(__cpphdl_dirty[" << group.chunk << "].pending[1]) work += " << group.words.size()+group.updates.size() << ";\n";
+                        for(const auto& group:stateGroups) {
+                            if(group.sparseWords.empty())
+                                output << "if(__cpphdl_dirty[" << group.chunk << "].pending[1]) work += " << group.words.size()+group.updates.size() << ";\n";
+                            else output << "work += std::popcount(__cpphdl_pending_" << group.lane << ".state_payload_dirty" << group.chunk
+                                        << " | __cpphdl_pending_" << group.lane << ".state_bank_dirty" << group.chunk << ");\n";
+                        }
                     }else output << "work += " << states.size() << ";\n";
                     output << "}\nreturn work;\n}\n";
                 }
@@ -1368,7 +1438,7 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
             output << "}\n";
             }
         }
-        auto deltaTracked = [&](size_t index) {return memoizeDeltas&&chunkConsumers.count(index);};
+        auto deltaTracked = [&](size_t index) {return memoizeDeltas&&(chunkConsumers.count(index)||statePayloads.count(index));};
         auto rememberPrevious = [&](size_t index) {
             if(deltaTracked(index))output << "const uint64_t __cpphdl_before_" << index << " = " << valueName(index) << ";\n";
         };
@@ -1376,7 +1446,14 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
             if(deltaTracked(index)) {
                 const auto delta="__cpphdl_delta_"+std::to_string(index);
                 output << "const uint64_t " << delta << " = __cpphdl_before_" << index << " ^ " << valueName(index) << ";\n";
-                emitInvalidation(index,delta);
+                if(auto payloads=statePayloads.find(index);payloads!=statePayloads.end()) {
+                    output << "if(" << delta << ") {\n";
+                    emitInvalidations(index,delta);
+                    for(auto [group,bits]:payloads->second)
+                        output << "__cpphdl_pending_" << stateGroups[group].lane << ".state_payload_dirty" << stateGroups[group].chunk
+                               << " |= " << bits << "ull;\n";
+                    output << "}\n";
+                }else emitInvalidation(index,delta);
             }
         };
         // Output settling does not need next-state logic. Make the two phases
@@ -1386,9 +1463,12 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
         unsigned parts = 0;
         auto closeChunk = [&] {
             output << "}\n";
-            if (splitChunks)
-                for (const auto* mode : {"false", "true"})
-                    output << "template void Model::__cpphdl_chunk_" << chunks - 1 << '<' << mode << ">();\n";
+            if (splitChunks) {
+                const auto index = chunks - 1;
+                if (settleChunks[index])
+                    output << "template void Model::__cpphdl_chunk_" << index << "<false>();\n";
+                output << "template void Model::__cpphdl_chunk_" << index << "<true>();\n";
+            }
         };
         auto closePart = [&] {
             if (!part.is_open()) return;
@@ -1647,10 +1727,15 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
                     output << "bool __cpphdl_last_state_committed = true;\n"
                               "void __cpphdl_begin_state_transactions() noexcept {\n"
                               "if(!__cpphdl_last_state_committed) {\n";
-                    for(const auto& group:stateGroups)output << "__cpphdl_dirty[" << group.chunk << "].pending[1]=true;\n";
+                    for(const auto& group:stateGroups) {
+                        if(group.sparseWords.empty())output << "__cpphdl_dirty[" << group.chunk << "].pending[1]=true;\n";
+                        else output << pending(group.lane) << ".state_payload_dirty" << group.chunk
+                                    << '=' << mask(group.sparseWords.size()) << "ull;\n";
+                    }
                     output << "}\n__cpphdl_last_state_committed=false;\n}\n";
                 }
                 output << "static constexpr bool __cpphdl_cached_state_transactions = " << (cachedStateTransactions?"true":"false") << ";\n";
+                output << "static constexpr size_t __cpphdl_sparse_state_groups = " << sparseStateGroups << ";\n";
                 output << "static constexpr size_t __cpphdl_write_groups = " << writeGroups.size() << ";\n"
                        << "static constexpr size_t __cpphdl_shadowed_writes = " << std::count(shadowedWrites.begin(),shadowedWrites.end(),true) << ";\n"
                        << "static constexpr size_t __cpphdl_cached_write_groups = " << cachedWriteGroupCount << ";\n"
@@ -1670,8 +1755,11 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
                         output << "uint64_t address" << i << " = 0;\n"
                                << "std::array<uint64_t," << (memoryWrites[i].data.size()+63)/64 << "> data" << i << "{};\n";
                     for(const auto& group:stateGroups)if(group.lane==lane) {
-                        output << "bool state_bank_dirty" << group.chunk << " = false;\n";
-                        if(!group.triggers.empty())output << "std::array<uint64_t," << (group.triggers.size()+63)/64 << "> state_keys" << group.chunk << "{};\n";
+                        if(group.sparseWords.empty()) {
+                            output << "bool state_bank_dirty" << group.chunk << " = false;\n";
+                            if(!group.triggers.empty())output << "std::array<uint64_t," << (group.triggers.size()+63)/64 << "> state_keys" << group.chunk << "{};\n";
+                        } else output << "uint64_t state_bank_dirty" << group.chunk << " = 0;\nuint64_t state_payload_dirty"
+                                      << group.chunk << " = " << mask(group.sparseWords.size()) << "ull;\n";
                     }
                     output << "} " << pending(lane) << ";\n";
                     size_t sinkCount =
@@ -1802,6 +1890,27 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
                     if(cachedStateTransactions) {
                         for(const auto& group:stateGroups)if(group.lane==lane) {
                             emitSink(true,[&] {
+                                const auto bankDirty="tx.state_bank_dirty"+std::to_string(group.chunk);
+                                if(!group.sparseWords.empty()) {
+                                    const auto payload="tx.state_payload_dirty"+std::to_string(group.chunk);
+                                    output << "if (auto pending = " << payload << " | " << bankDirty << "; pending) {\n"
+                                           << "const uint64_t apply = " << payload << ";\n" << payload << " = 0;\n"
+                                           << "uint64_t changed = 0;\ndo {\nconst auto word = std::countr_zero(pending);\n"
+                                           << "const uint64_t bit = 1ull << word;\nswitch(word) {\n";
+                                    for(size_t index=0;index<group.sparseWords.size();++index) {
+                                        const auto [word,producer]=group.sparseWords[index];
+                                        output << "case " << index << ": {\nconst uint64_t current = " << names.at(word) << ";\n"
+                                               << "const uint64_t next = (apply & bit) ? " << valueName(producer) << " : current;\n"
+                                               << "__cpphdl_state[!__cpphdl_current].state" << word << " = next;\n"
+                                               << "const uint64_t delta = current ^ next;\nif(delta) {\nchanged |= bit;\n";
+                                        if(auto route=rootRoutes.find(word);route!=rootRoutes.end())
+                                            output << "__cpphdl_notify_pending(__cpphdl_pending_state_" << lane << ','
+                                                   << route->second.first << ',' << route->second.second << ",delta);\n";
+                                        output << "}\nbreak;\n}\n";
+                                    }
+                                    output << "}\npending &= pending-1;\n} while(pending);\n" << bankDirty << " = changed;\n}\n";
+                                    return;
+                                }
                                 const auto key="state_key"+std::to_string(group.chunk);
                                 const auto count=(group.triggers.size()+63)/64;
                                 if(count) {
@@ -1820,7 +1929,6 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
                                 if(count)output << " || tx.state_keys" << group.chunk << " != " << key;
                                 output << ") {\n__cpphdl_dirty[" << group.chunk << "].pending[1]=false;\n";
                                 if(count)output << "tx.state_keys" << group.chunk << " = " << key << ";\n";
-                                const auto bankDirty="tx.state_bank_dirty"+std::to_string(group.chunk);
                                 output << "if(" << bankDirty << ") {\n";
                                 for(auto word:group.words)copyStateWord(word);
                                 output << bankDirty << "=false;\n}\n";
@@ -2074,6 +2182,105 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
                 fprintf(stderr, "native graph: %zu source nodes, %zu scheduled nodes, %zu state groups\n", nodes.size(), scheduledNodes, states.size());
                 return;
             }
+        }
+        const bool splitState = splitChunks && states.size() > chunkSize;
+        const bool stateHelpers = splitState || cachedScalarState;
+        std::vector<size_t> stateWordOffsets(states.size()), stateTriggerOffsets(states.size());
+        std::vector<bool> alwaysEnabled(states.size());
+        size_t stateWords = 0, stateTriggers = 0;
+        for (size_t index = 0; index < states.size(); ++index) {
+            const auto& state = states[index];
+            alwaysEnabled[index] = writeTracking &&
+                ((state.clock < 0 && number(resolved(state.trigger)).value_or(0)) ||
+                 number(resolved(state.reset)).value_or(0));
+            if (!alwaysEnabled[index]) stateTriggerOffsets[index] = stateTriggers++;
+            stateWordOffsets[index] = stateWords;
+            stateWords += (state.bits.size() + 63) / 64;
+        }
+        auto stateTrigger = [&](size_t index) {
+            if (stateHelpers) return "__cpphdl_state_snapshot.triggers[" + std::to_string(stateTriggerOffsets[index]) + "]";
+            return "trigger" + std::to_string(index);
+        };
+        auto stateNext = [&](size_t index, unsigned offset) {
+            if (stateHelpers)
+                return "__cpphdl_state_snapshot.words[" + std::to_string(stateWordOffsets[index] + offset / 64) + "]";
+            return "next" + std::to_string(index) + '_' + std::to_string(offset);
+        };
+        auto prepareState = [&](size_t index) {
+            const auto& state = states[index];
+            if (!alwaysEnabled[index]) {
+                output << (stateHelpers ? "" : "const bool ") << stateTrigger(index) << " = ("
+                       << assembly(state.trigger) << " && " << clockEdge(state.clock, state.falling) << ")";
+                if (!state.reset.empty()) output << " || " << assembly(state.reset);
+                output << ";\n";
+            }
+            for (unsigned offset = 0; offset < state.bits.size(); offset += 64)
+                output << (stateHelpers ? "" : "const uint64_t ") << stateNext(index, offset) << " = "
+                       << (state.reset.empty() ? "" : assembly(state.reset) + " ? " + assembly(slice(state.resetValue, offset, std::min<size_t>(64,state.next.size()-offset))) + " : ")
+                       << assembly(slice(state.next, offset, std::min<size_t>(64,state.next.size()-offset))) << ";\n";
+        };
+        auto commitState = [&](size_t index) {
+            const auto& state = states[index];
+            if (!alwaysEnabled[index]) output << "if(" << stateTrigger(index) << ") ";
+            output << "{\n";
+            for (unsigned offset = 0; offset < state.bits.size(); offset += 64) {
+                auto producer = owner(state.bits[offset]);
+                auto next = stateNext(index, offset);
+                auto target = "state" + std::to_string(producer);
+                if (writeTracking && chunkConsumers.count(producer)) {
+                    auto delta = "delta" + std::to_string(offset);
+                    output << "const uint64_t " << delta << " = uint64_t(" << target << ") ^ " << next << ";\n"
+                           << "if(" << delta << ") {\n";
+                    emitInvalidations(producer,delta);
+                    output << target << " = " << next << ";\n}\n";
+                } else output << target << " = " << next << ";\n";
+            }
+            output << "}\n";
+        };
+        std::vector<std::vector<size_t>> stateBatches;
+        if (cachedScalarState) {
+            for (const auto& group : stateGroups) stateBatches.push_back(group.updates);
+        } else if (splitState) {
+            for (size_t index = 0; index < states.size(); ++index) {
+                if (index % chunkSize == 0) stateBatches.emplace_back();
+                stateBatches.back().push_back(index);
+            }
+        }
+        if (stateHelpers) {
+            output << "struct { uint64_t words[" << stateWords << "];";
+            if (stateTriggers) output << " bool triggers[" << stateTriggers << "];";
+            output << " } __cpphdl_state_snapshot{};\n";
+            if (cachedScalarState)
+                output << "std::array<bool," << stateBatches.size() << "> __cpphdl_prepared_state{};\n";
+            auto modelPath = std::filesystem::path(path);
+            const size_t statePartCapacity = size_t(chunkSize) * splitChunks;
+            size_t partStates = 0;
+            for (size_t batch = 0; batch < stateBatches.size(); ++batch) {
+                const auto& updates = stateBatches[batch];
+                if (splitState) {
+                    if (!part.is_open() || partStates + updates.size() > statePartCapacity) {
+                        closePart();
+                        auto partPath = modelPath.parent_path() /
+                            (modelPath.stem().string() + ".part." + std::to_string(parts++) + ".cpp");
+                        part.open(partPath);
+                        if (!part) throw std::runtime_error("cannot write native scalar state part");
+                        output.rdbuf(part.rdbuf());
+                        output << "#include " << nativeStringLiteral(modelPath.filename().string()) << "\nnamespace cpphdl_native {\n";
+                        partStates = 0;
+                    }
+                    partStates += updates.size();
+                    header << "void __cpphdl_prepare_state_" << batch << "();\nvoid __cpphdl_commit_state_" << batch << "();\n";
+                }
+                const char* prefix = splitState ? "void Model::" : "[[gnu::noinline]] void ";
+                output << prefix << "__cpphdl_prepare_state_" << batch << "() {\n";
+                for (auto index : updates) prepareState(index);
+                output << "}\n" << prefix << "__cpphdl_commit_state_" << batch << "() {\n";
+                for (auto index : updates) commitState(index);
+                output << "}\n";
+            }
+            closePart();
+        }
+        if (chunkSize) {
             output << "template<bool Commit> [[gnu::noinline]] void evaluate() {\n__cpphdl_refresh_memory_chunks();\n";
             if(memoizeDeltas)output << "__cpphdl_mark_roots();\n";
             for (unsigned index = 0; index < chunks; ++index) {
@@ -2104,17 +2311,20 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
         for (const auto& port : ports) if (!port.input)
             for (unsigned offset = 0; offset < port.bits.size(); offset += 32)
                 output << port.name << '[' << offset/32 << "] = uint32_t(" << assembly(slice(port.bits, offset, std::min<size_t>(32,port.bits.size()-offset))) << ");\n";
-        for (size_t index = 0; index < states.size(); ++index) {
-            auto& state = states[index];
-            output << "const bool trigger" << index << " = (" << assembly(state.trigger) << " && " << clockEdge(state.clock, state.falling) << ")";
-            if (!state.reset.empty()) output << " || " << assembly(state.reset);
-            output << ";\n";
-            for (unsigned offset = 0; offset < state.bits.size(); offset += 64)
-                output << "const uint64_t next" << index << '_' << offset << " = "
-                       << (state.reset.empty() ? "" : assembly(state.reset) + " ? " + assembly(slice(state.resetValue, offset, std::min<size_t>(64,state.next.size()-offset))) + " : ")
-                       << assembly(slice(state.next, offset, std::min<size_t>(64,state.next.size()-offset))) << ";\n";
-        }
         output << "if constexpr(Commit) {\n";
+        // All enabled groups read pre-commit operands. Clear pending flags
+        // before committing so changed registers can notify the next cycle.
+        if (stateHelpers) {
+            for (size_t batch = 0; batch < stateBatches.size(); ++batch) {
+                if (cachedScalarState) {
+                    auto pending = "__cpphdl_dirty[" + std::to_string(stateGroups[batch].chunk) + "].pending[1]";
+                    output << "if((__cpphdl_prepared_state[" << batch << "] = " << pending << ")) {\n"
+                           << pending << " = false;\n";
+                }
+                output << "__cpphdl_prepare_state_" << batch << "();\n";
+                if (cachedScalarState) output << "}\n";
+            }
+        } else for (size_t index = 0; index < states.size(); ++index) prepareState(index);
         // Snapshot all write operands before any state commit. Ordered writes
         // to one address retain the C++ queue's last-write-wins semantics.
         for (size_t index = 0; index < memoryWrites.size(); ++index) {
@@ -2136,25 +2346,23 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
             output << "}\n";
         }
         if(memoryChangeEvents)output << "__cpphdl_publish_memory_changes();\n";
-        for (size_t index = 0; index < states.size(); ++index) {
-            auto& state = states[index];
-            output << "if(trigger" << index << ") {\n";
-            for (unsigned offset = 0; offset < state.bits.size(); offset += 64) {
-                auto producer=owner(state.bits[offset]);
-                if(writeTracking)emitInvalidation(producer,"(uint64_t(state"+std::to_string(producer)+") ^ next"+std::to_string(index)+"_"+std::to_string(offset)+")");
-                output << "state" << producer << " = next" << index << '_' << offset << ";\n";
+        if (stateHelpers) {
+            for (size_t batch = 0; batch < stateBatches.size(); ++batch) {
+                if (cachedScalarState) output << "if(__cpphdl_prepared_state[" << batch << "]) ";
+                output << "__cpphdl_commit_state_" << batch << "();\n";
             }
-            output << "}\n";
-        }
+        } else for (size_t index = 0; index < states.size(); ++index) commitState(index);
         for (size_t i = 0; i < clocks.size(); ++i)
             output << "__cpphdl_previous_clock_" << i << " = " << clocks[i].name << ";\n";
         output << "}\n}\nvoid eval(bool commit = false) { if(commit) evaluate<true>(); else evaluate<false>(); }\n"
                   "template<class Host> void evaluate_with_host(Host&& host) { evaluate<true>(); host(); }\n"
                << stepBody << "};\n";
         if (splitChunks)
-            for (unsigned chunk = 0; chunk < chunks; ++chunk)
-                for (const auto* mode : {"false", "true"})
-                    output << "extern template void Model::__cpphdl_chunk_" << chunk << '<' << mode << ">();\n";
+            for (unsigned chunk = 0; chunk < chunks; ++chunk) {
+                if (settleChunks[chunk])
+                    output << "extern template void Model::__cpphdl_chunk_" << chunk << "<false>();\n";
+                output << "extern template void Model::__cpphdl_chunk_" << chunk << "<true>();\n";
+            }
         output << "}\n";
         fprintf(stderr, "native graph: %zu source nodes, %zu scheduled nodes, %zu state groups\n", nodes.size(), scheduledNodes, states.size());
     }

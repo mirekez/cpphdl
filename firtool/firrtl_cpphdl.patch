@@ -142,10 +142,10 @@ index 0000000..374acef
 +)
 diff --git a/lib/Conversion/Exportcpphdl/Exportcpphdl.cpp b/lib/Conversion/Exportcpphdl/Exportcpphdl.cpp
 new file mode 100644
-index 0000000..49d9d6b
+index 0000000..10ee7f9
 --- /dev/null
 +++ b/lib/Conversion/Exportcpphdl/Exportcpphdl.cpp
-@@ -0,0 +1,1485 @@
+@@ -0,0 +1,1587 @@
 +//===- Exportcpphdl.cpp - C++HDL emitter --------------------------------===//
 +
 +#include "circt/Conversion/Exportcpphdl.h"
@@ -231,7 +231,43 @@ index 0000000..49d9d6b
 +        "  cpphdl::logic<Width> result = 0; size_t shift = static_cast<uint64_t>(amount); bool sign = value.get(Width - 1);\n"
 +        "  for (size_t bit = 0; bit < Width; ++bit) result.set(bit, bit + shift < Width ? value.get(bit + shift) : sign);\n"
 +        "  return result;\n"
-+        "}\n} // namespace firtool_cpphdl\n";
++        "}\n} // namespace firtool_cpphdl\n\n"
++        "namespace cpphdl {\n"
++        "template <size_t Width> logic<1> reduce_xor(const logic<Width>& value) {\n"
++        "  unsigned bits = 0;\n"
++        "  for (size_t byte = 0; byte < Width / 8; ++byte) bits ^= value.bytes[byte];\n"
++        "  if constexpr (Width % 8 != 0)\n"
++        "    bits ^= value.bytes[Width / 8] & ((1u << (Width % 8)) - 1);\n"
++        "  return logic<1>(__builtin_parity(bits));\n"
++        "}\n} // namespace cpphdl\n";
++}
++
++// Bound variadic instantiations while preserving most-significant-first order.
++static std::string concatExpression(ArrayRef<unsigned> widths,
++                                    ArrayRef<std::string> operands) {
++  constexpr unsigned maxOperands = 64;
++  if (operands.size() <= maxOperands) {
++    SmallVector<std::string> arguments;
++    for (auto width : widths)
++      arguments.push_back(std::to_string(width));
++    return (Twine("cpphdl::cat<") + llvm::join(arguments, ", ") + ">(" +
++            llvm::join(operands, ", ") + ")").str();
++  }
++
++  SmallVector<unsigned> chunkWidths;
++  SmallVector<std::string> chunks;
++  for (size_t offset = 0; offset < operands.size(); offset += maxOperands) {
++    size_t count = std::min<size_t>(maxOperands, operands.size() - offset);
++    auto chunk = widths.slice(offset, count);
++    unsigned width = 0;
++    for (auto fieldWidth : chunk)
++      width += fieldWidth;
++    chunkWidths.push_back(width);
++    chunks.push_back(
++        (Twine("cpphdl::logic<") + Twine(width) + ">(" +
++         concatExpression(chunk, operands.slice(offset, count)) + ")").str());
++  }
++  return concatExpression(chunkWidths, chunks);
 +}
 +
 +static FailureOr<std::unique_ptr<llvm::raw_fd_ostream>>
@@ -302,11 +338,92 @@ index 0000000..49d9d6b
 +  return (llvm::Twine("cpphdl::logic<") + llvm::Twine(*width) + ">").str();
 +}
 +
++// FIRRTL elaboration can expose a clock as an integer port and convert it
++// back to a clock in the receiving module.
++static bool isClockInput(Value argument) {
++  return isa<seq::ClockType>(argument.getType()) ||
++         llvm::any_of(argument.getUsers(), [](Operation *user) {
++           return isa<seq::ToClockOp>(user);
++         });
++}
++
++static Value primaryClockInput(hw::HWModuleOp module) {
++  Value clock;
++  for (auto argument : module.getBodyBlock()->getArguments()) {
++    if (!isClockInput(argument))
++      continue;
++    if (clock)
++      return {};
++    clock = argument;
++  }
++  return clock;
++}
++
++using AsyncResetModules = llvm::DenseMap<Operation *, bool>;
++
++static bool needsAsyncReset(ModuleOp circuit, hw::HWModuleOp module,
++                            AsyncResetModules &cache) {
++  auto [entry, inserted] = cache.try_emplace(module.getOperation(), false);
++  if (!inserted)
++    return entry->second;
++  bool needsReset = llvm::any_of(module.getBodyBlock()->getOperations(), [&](Operation &op) {
++    if (auto reg = dyn_cast<seq::FirRegOp>(op))
++      return reg.getIsAsync();
++    if (auto instance = dyn_cast<hw::InstanceOp>(op)) {
++      auto target = circuit.lookupSymbol<hw::HWModuleOp>(
++          instance.getModuleNameAttr());
++      return target && needsAsyncReset(circuit, target, cache);
++    }
++    return false;
++  });
++  cache[module.getOperation()] = needsReset;
++  return needsReset;
++}
++
++using ClockGuardModules = llvm::DenseSet<Operation *>;
++
++static ClockGuardModules findClockGuardModules(ModuleOp circuit) {
++  AsyncResetModules asyncResetModules;
++  llvm::DenseMap<Operation *, Value> primaryClocks;
++  for (auto module : circuit.getOps<hw::HWModuleOp>())
++    primaryClocks.try_emplace(module.getOperation(), primaryClockInput(module));
++
++  ClockGuardModules guards;
++  SmallVector<hw::HWModuleOp> pending;
++  auto collect = [&](hw::HWModuleOp module, bool parentClockCanBeOff) {
++    auto primary = primaryClocks.lookup(module.getOperation());
++    for (auto instance : module.getBodyBlock()->getOps<hw::InstanceOp>()) {
++      auto target = circuit.lookupSymbol<hw::HWModuleOp>(
++          instance.getModuleNameAttr());
++      if (!target)
++        continue;
++      auto targetClock = primaryClocks.lookup(target.getOperation());
++      if (!targetClock)
++        continue;
++      auto clockIndex = cast<BlockArgument>(targetClock).getArgNumber();
++      if (!parentClockCanBeOff && instance.getOperand(clockIndex) == primary)
++        continue;
++      if (needsAsyncReset(circuit, target, asyncResetModules) &&
++          guards.insert(target.getOperation()).second)
++        pending.push_back(target);
++    }
++  };
++  // Cross a gated clock boundary to reach asynchronous resets. Pass through
++  // any intermediate modules and keep their synchronous work clock-qualified.
++  for (auto module : circuit.getOps<hw::HWModuleOp>())
++    collect(module, false);
++  while (!pending.empty())
++    collect(pending.pop_back_val(), true);
++  return guards;
++}
++
 +class ModuleEmitter {
 +public:
-+  ModuleEmitter(ModuleOp circuit, hw::HWModuleOp module, raw_ostream &os,
++  ModuleEmitter(ModuleOp circuit, hw::HWModuleOp module,
++                const ClockGuardModules &clockGuards, raw_ostream &os,
 +                raw_ostream *implementation = nullptr)
-+      : circuit(circuit), module(module), os(os), implementation(implementation),
++      : circuit(circuit), module(module), clockGuards(clockGuards),
++        os(os), implementation(implementation),
 +        split(implementation != nullptr),
 +        moduleName(cppIdentifier(module.getModuleName())) {}
 +
@@ -314,15 +431,8 @@ index 0000000..49d9d6b
 +    os << "class " << moduleName << " : public cpphdl::Module {\npublic:\n";
 +
 +    auto ports = module.getPortList();
-+    // `_work` is the first input clock's posedge body.  Other clock operands
-+    // are separate domains and must remain explicitly qualified.
-+    Value primaryClock;
-+    for (auto port : ports) {
-+      if (port.isOutput() || !isa<seq::ClockType>(port.type))
-+        continue;
-+      primaryClock = module.getBodyBlock()->getArgument(port.argNum);
-+      break;
-+    }
++    auto primaryClock = clockGuards.contains(module.getOperation())
++                            ? Value{} : primaryClockInput(module);
 +    auto *terminator = module.getBodyBlock()->getTerminator();
 +    if (!terminator || terminator->getName().getStringRef() != "hw.output")
 +      return module.emitError("C++HDL expected an hw.output terminator");
@@ -518,7 +628,8 @@ index 0000000..49d9d6b
 +    else
 +      body << "  }\n\n  void _work(bool) {\n";
 +    for (Operation &op : module.getBodyBlock()->getOperations()) {
-+      if (op.getName().getStringRef() != "seq.firreg")
++      auto reg = dyn_cast<seq::FirRegOp>(op);
++      if (!reg)
 +        continue;
 +      if (op.getNumOperands() < 2)
 +        return op.emitError("malformed seq.firreg for C++HDL");
@@ -528,21 +639,24 @@ index 0000000..49d9d6b
 +        return failure();
 +      auto regName = names.lookup(op.getResult(0));
 +      bool primaryClocked = primaryClock && op.getOperand(1) == primaryClock;
-+      if (!primaryClocked)
++      bool clockBlock = !primaryClocked && !reg.getIsAsync();
++      if (clockBlock)
 +        body << "    if (" << *clock << ") {\n";
-+      auto indent = primaryClocked ? "    " : "      ";
++      auto indent = clockBlock ? "      " : "    ";
 +      if (op.getNumOperands() >= 4) {
 +        auto reset = valueExpr(op.getOperand(2));
 +        auto resetValue = valueExpr(op.getOperand(3));
 +        if (failed(reset) || failed(resetValue))
 +          return failure();
 +        body << indent << "if (" << *reset << ") " << regName << "._next = "
-+             << *resetValue << "; else " << regName << "._next = " << *input
-+             << ";\n";
++             << *resetValue << "; else ";
++        if (reg.getIsAsync() && !primaryClocked)
++          body << "if (" << *clock << ") ";
++        body << regName << "._next = " << *input << ";\n";
 +      } else {
 +        body << indent << regName << "._next = " << *input << ";\n";
 +      }
-+      if (!primaryClocked)
++      if (clockBlock)
 +        body << "    }\n";
 +    }
 +    for (Operation &operation : module.getBodyBlock()->getOperations()) {
@@ -698,12 +812,16 @@ index 0000000..49d9d6b
 +        continue;
 +      auto instance = cppInstanceName(
 +          op.getAttrOfType<StringAttr>("instanceName").getValue());
++      auto target = circuit.lookupSymbol<hw::HWModuleOp>(
++          op.getAttrOfType<FlatSymbolRefAttr>("moduleName"));
 +      SmallVector<Value> clocks;
-+      for (Value operand : op.getOperands())
-+        if (isa<seq::ClockType>(operand.getType()))
++      for (auto [index, operand] : llvm::enumerate(op.getOperands()))
++        if (isa<seq::ClockType>(operand.getType()) ||
++            (target && isClockInput(target.getBodyBlock()->getArgument(index))))
 +          clocks.push_back(operand);
 +      body << "    ";
-+      if (clocks.size() == 1) {
++      if (clocks.size() == 1 &&
++          !(target && clockGuards.contains(target.getOperation()))) {
 +        if (!primaryClock || clocks.front() != primaryClock) {
 +          auto clock = valueExpr(clocks.front());
 +          if (failed(clock))
@@ -1109,19 +1227,16 @@ index 0000000..49d9d6b
 +          return WidthExpression{fields.front().width,
 +                                 fields.front().expression};
 +
-+        SmallVector<std::string> widths;
++        SmallVector<unsigned> widths;
 +        SmallVector<std::string> expressions;
 +        unsigned resultWidth = 0;
 +        for (auto &field : fields) {
-+          widths.push_back(std::to_string(field.width));
++          widths.push_back(field.width);
 +          expressions.push_back(std::move(field.expression));
 +          resultWidth += field.width;
 +        }
-+        return WidthExpression{
-+            resultWidth,
-+            (Twine("cpphdl::cat<") + llvm::join(widths, ", ") + ">(" +
-+             llvm::join(expressions, ", ") + ")")
-+                .str()};
++        return WidthExpression{resultWidth,
++                               concatExpression(widths, expressions)};
 +      }
 +    }
 +
@@ -1293,40 +1408,20 @@ index 0000000..49d9d6b
 +          .str();
 +    }
 +
-+    if (name == "comb.concat" && !operands.empty()) {
-+      SmallVector<std::string> widths;
++    if ((name == "comb.concat" || name == "hw.array_create" ||
++         name == "hw.array_concat") && !operands.empty()) {
++      SmallVector<unsigned> widths;
 +      SmallVector<std::string> typedOperands;
 +      for (auto [operand, expression] : llvm::zip(op.getOperands(), operands)) {
 +        auto width = bitWidth(operand.getType());
 +        if (failed(width))
 +          return failure();
-+        widths.push_back(std::to_string(*width));
++        widths.push_back(*width);
 +        typedOperands.push_back(
 +            (Twine("firtool_cpphdl::truncate<") + Twine(*width) + ">(" +
-+             expression + ")")
-+                .str());
++             expression + ")").str());
 +      }
-+      return (Twine("cpphdl::cat<") + llvm::join(widths, ", ") + ">(" +
-+              llvm::join(typedOperands, ", ") + ")").str();
-+    }
-+
-+    if ((name == "hw.array_create" || name == "hw.array_concat") &&
-+        !operands.empty()) {
-+      SmallVector<std::string> widths;
-+      SmallVector<std::string> typedOperands;
-+      for (auto [operand, expression] : llvm::zip(op.getOperands(), operands)) {
-+        auto width = bitWidth(operand.getType());
-+        if (failed(width))
-+          return failure();
-+        widths.push_back(std::to_string(*width));
-+        typedOperands.push_back(
-+            (Twine("firtool_cpphdl::truncate<") + Twine(*width) + ">(" +
-+             expression + ")")
-+                .str());
-+      }
-+      return (Twine("cpphdl::cat<") + llvm::join(widths, ", ") + ">(" +
-+              llvm::join(typedOperands, ", ") + ")")
-+          .str();
++      return concatExpression(widths, typedOperands);
 +    }
 +
 +    if (name == "hw.array_get" && operands.size() == 2) {
@@ -1387,6 +1482,9 @@ index 0000000..49d9d6b
 +    if (name == "hw.wire" && operands.size() == 1)
 +      return castResult(operands[0]);
 +
++    if (name == "comb.parity" && operands.size() == 1)
++      return (Twine("cpphdl::reduce_xor(") + operands[0] + ")").str();
++
 +    if (name == "comb.shrs" && operands.size() == 2)
 +      return (Twine("firtool_cpphdl::ashr<") + Twine(*resultWidth) + ">(" +
 +              operands[0] + ", " + operands[1] + ")")
@@ -1421,6 +1519,7 @@ index 0000000..49d9d6b
 +
 +  ModuleOp circuit;
 +  hw::HWModuleOp module;
++  const ClockGuardModules &clockGuards;
 +  raw_ostream &os;
 +  raw_ostream *implementation;
 +  bool split;
@@ -1560,8 +1659,9 @@ index 0000000..49d9d6b
 +    }
 +    os << "  void _assign() {}\n  void _work(bool) {}\n  void _strobe() {}\n};\n\n";
 +  }
++  auto clockGuards = findClockGuardModules(module);
 +  for (auto hwModule : module.getOps<hw::HWModuleOp>())
-+    if (failed(ModuleEmitter(module, hwModule, os).emit()))
++    if (failed(ModuleEmitter(module, hwModule, clockGuards, os).emit()))
 +      return failure();
 +  return success();
 +}
@@ -1590,6 +1690,7 @@ index 0000000..49d9d6b
 +    sources.push_back(name + ".cpp");
 +  }
 +
++  auto clockGuards = findClockGuardModules(module);
 +  for (auto hwModule : module.getOps<hw::HWModuleOp>()) {
 +    auto name = cppIdentifier(hwModule.getModuleName());
 +    auto header = openGeneratedFile(directory, name + ".h");
@@ -1611,7 +1712,8 @@ index 0000000..49d9d6b
 +    for (auto &target : targets)
 +      **implementation << "#include \"" << target.getKey() << ".h\"\n";
 +    **implementation << "\n";
-+    if (failed(ModuleEmitter(module, hwModule, **header, &**implementation).emit()))
++    if (failed(ModuleEmitter(module, hwModule, clockGuards, **header,
++                             &**implementation).emit()))
 +      return failure();
 +    sources.push_back(name + ".cpp");
 +  }

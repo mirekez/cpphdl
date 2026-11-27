@@ -1,0 +1,198 @@
+#!/usr/bin/env bash
+set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/.XiangShan-common.sh"
+
+usage() {
+  printf '%s\n' "Usage: $0 [verilator|plain|optimize-combs|native-graph|all] [--run-tests]"
+}
+
+backend=both
+run_tests=0
+for arg in "$@"; do
+  case "$arg" in
+    --help|-h) usage; exit 0 ;;
+    --run-tests) run_tests=1 ;;
+    verilator|plain|optimize-combs|native-graph|all)
+      [[ "$backend" == both ]] || die "select one backend"
+      backend=$arg ;;
+    *) usage >&2; die "unknown argument: $arg" ;;
+  esac
+done
+case "$backend" in
+  both) backends=(verilator plain) ;;
+  all) backends=(verilator plain optimize-combs native-graph) ;;
+  *) backends=("$backend") ;;
+esac
+
+xs_jobs=${XIANGSHAN_BUILD_JOBS:-1}
+cpphdl_jobs=${CPPHDL_BUILD_JOBS:-1}
+firtool_jobs=${CPPHDL_FIRTOOL_JOBS:-1}
+positive_integer XIANGSHAN_BUILD_JOBS "$xs_jobs"
+positive_integer CPPHDL_BUILD_JOBS "$cpphdl_jobs"
+positive_integer CPPHDL_FIRTOOL_JOBS "$firtool_jobs"
+if [[ -n "${JAVA_HOME:-}" ]]; then
+  export PATH="$JAVA_HOME/bin:$PATH"
+fi
+need git make cmake curl python3 flock time java
+for mode in "${backends[@]}"; do
+  case "$mode" in
+    verilator) need verilator ;;
+    optimize-combs|native-graph) [[ -x "$cpphdl_tool" ]] || die "build the C++HDL tool or set CPPHDL_TOOL" ;;
+  esac
+done
+
+mkdir -p "$build_root/tools" "$build_root/workload"
+exec {build_lock}>"$build_root/build.lock"
+flock "$build_lock"
+
+"$test_root/.build_XiangShan_workload.sh"
+
+fetch_pinned() {
+  local dir=$1 repo=$2 commit=$3
+  if [[ ! -e "$dir/.git" ]]; then
+    [[ ! -e "$dir" && ! -L "$dir" ]] || die "$dir already exists"
+    local staging
+    staging=$(mktemp -d "$build_root/tools/fetch.XXXXXX")
+    if ! (
+      set -e
+      git init -q "$staging" &&
+      git -C "$staging" remote add origin "$repo" &&
+      git -C "$staging" fetch --depth 1 origin "$commit" &&
+      git -C "$staging" checkout -q --detach FETCH_HEAD
+    ); then
+      rm -rf -- "$staging"
+      die "could not fetch $commit from $repo"
+    fi
+    mv -- "$staging" "$dir"
+  fi
+  [[ $(git -C "$dir" rev-parse HEAD) == "$commit" ]] || die "$dir must be at $commit"
+}
+
+apply_once() {
+  local repository=$1 patch=$2
+  if ! git -C "$repository" apply --reverse --check "$patch" 2>/dev/null; then
+    git -C "$repository" apply "$patch"
+  fi
+}
+
+printf '\n==> Prepare pinned XiangShan source\n'
+fetch_pinned "$xs_root" https://github.com/OpenXiangShan/XiangShan.git "$xs_commit"
+# The benchmark builds its own workload, so ready-to-run binaries are unnecessary.
+git -C "$xs_root" submodule update --init --depth 1 --jobs "$xs_jobs" \
+  rocket-chip difftest huancun fudian utility yunsuan coupledL2 openLLC src/main/resources/aia
+git -C "$xs_root/rocket-chip" submodule update --init --depth 1 cde hardfloat
+git -C "$xs_root/openLLC" submodule update --init --depth 1 openNCB
+
+# The local benchmark builds its own image and runs without an ISA reference.
+apply_once "$xs_root" "$test_root/xiangshan_cpphdl.patch"
+
+if ! command -v mill >/dev/null; then
+  mill_version=$(<"$xs_root/.mill-version")
+  mill_bin="$build_root/tools/bin/mill"
+  if [[ ! -x "$mill_bin" ]]; then
+    mkdir -p "$(dirname "$mill_bin")"
+    mill_url="https://repo.maven.apache.org/maven2/com/lihaoyi/mill-dist/$mill_version/mill-dist-$mill_version.jar"
+    curl --fail --location --silent --show-error --retry 3 "$mill_url" -o "$mill_bin.part"
+    install -m755 "$mill_bin.part" "$mill_bin"
+    rm -- "$mill_bin.part"
+  fi
+  export PATH="$(dirname "$mill_bin"):$PATH"
+fi
+export COURSIER_REPOSITORIES=${COURSIER_REPOSITORIES:-https://repo.maven.apache.org/maven2}
+export NOOP_HOME="$xs_root"
+export JAVA_TOOL_OPTIONS=${JAVA_TOOL_OPTIONS:--Xmx3g -XX:ActiveProcessorCount=4}
+export XIANGSHAN_JAVA_HEAP=${XIANGSHAN_JAVA_HEAP:-7G}
+
+xs_make=(make -C "$xs_root" -j"$xs_jobs" CONFIG=MinimalConfig NUM_CORES=1
+  XIANGSHAN_BASIC_DIFF=1 DISABLE_PERF=1 DISABLE_ALWAYSDB=1 WITH_CHISELDB=0 WITH_CONSTANTIN=0
+  IMAGE_GZ_COMPRESS=0 NO_ZSTD_COMPRESSION=1)
+printf '\n==> Elaborate XiangShan MinimalConfig to FIRRTL\n'
+"${xs_make[@]}" sim-firrtl 2>&1 | tee "$build_root/elaboration.log"
+fir="$xs_root/build/rtl/SimTop.fir"
+[[ -s "$fir" ]] || die "upstream elaboration did not produce $fir"
+
+install_exporter() {
+  if [[ -n "${CPPHDL_FIRTOOL:-}" ]]; then
+    [[ -x "$exporter" ]] || die "CPPHDL_FIRTOOL is not executable"
+    return
+  fi
+  local patch="$firtool_root/firrtl_cpphdl.patch"
+  local circt_commit patch_digest circt
+  circt_commit=$(python3 "$firtool_root/check_versions.py" --print-version circt)
+  read -r patch_digest _ < <(sha256sum "$patch")
+  circt="$build_root/tools/circt-${circt_commit:0:12}-${patch_digest:0:16}"
+  fetch_pinned "$circt" https://github.com/llvm/circt.git "$circt_commit"
+  apply_once "$circt" "$patch"
+  "$firtool_root/.bootstrap_circt_sdk.sh" "$sdk"
+  cmake -S "$test_root/firtool" -B "$(dirname "$exporter")" -DCMAKE_BUILD_TYPE=Release \
+    -DCIRCT_SOURCE_DIR="$circt" -DLLVM_DIR="$sdk/lib/cmake/llvm" \
+    -DMLIR_DIR="$sdk/lib/cmake/mlir" -DCIRCT_DIR="$sdk/lib/cmake/circt"
+  cmake --build "$(dirname "$exporter")" --parallel "$firtool_jobs"
+}
+
+generate_cpphdl() {
+  if [[ -s "$generated/SimTop.h" && "$generated/CMakeLists.txt" -nt "$fir" &&
+        "$generated/CMakeLists.txt" -nt "$exporter" &&
+        "$generated/CMakeLists.txt" -nt "$test_root/prepare_model.py" ]]; then
+    return
+  fi
+  printf '\n==> Export the XiangShan SimTop FIRRTL to C++HDL\n'
+  local stage
+  stage=$(mktemp -d "$build_root/generated.XXXXXX")
+  if ! "$exporter" --split-cpphdl --disable-annotation-unknown -O=release \
+      -o="$stage" "$fir" 2>&1 | tee "$build_root/export.log"; then
+    rm -rf -- "$stage"
+    die "XiangShan C++HDL export failed (see $build_root/export.log)"
+  fi
+  if ! python3 "$test_root/prepare_model.py" externals "$stage"; then
+    rm -rf -- "$stage"
+    die "could not bind XiangShan simulation models"
+  fi
+  rm -rf -- "$generated"
+  mv -- "$stage" "$generated"
+}
+
+generated="$build_root/generated"
+model_ready=0
+for mode in "${backends[@]}"; do
+  case "$mode" in
+    verilator)
+      difftest_root="$xs_root/difftest"
+      difftest_opt_patch="$test_root/difftest_opt_slow.patch"
+      # The optimization patch uses the patched sync commands as context.
+      if ! git -C "$difftest_root" apply --reverse --check "$difftest_opt_patch" 2>/dev/null; then
+        apply_once "$difftest_root" "$test_root/difftest_cpphdl.patch"
+        apply_once "$difftest_root" "$difftest_opt_patch"
+      fi
+      if [[ ! -x "$stock_firtool" ]]; then
+        [[ -z "${XIANGSHAN_FIRTOOL:-}" ]] || die "XIANGSHAN_FIRTOOL is not executable"
+        "$firtool_root/.bootstrap_circt_sdk.sh" "$sdk"
+      fi
+      export XIANGSHAN_FIRTOOL=$(realpath "$stock_firtool")
+      verilator_dir="$optimized_root/verilator"
+      mkdir -p "$verilator_dir"
+      printf '\n==> Build the upstream XiangShan Verilator emulator with -O2\n'
+      "${xs_make[@]}" emu EMU="$verilator_dir/emu" EMU_DIR="$verilator_dir/obj" \
+        EMU_OPTIMIZE=-O2 OPT_FAST=-O2 OPT_SLOW=-O2 OPT_GLOBAL=-O2 CXX="${CXX:-c++}" \
+        2>&1 | tee "$build_root/verilator-build.log"
+      ;;
+    *)
+      if (( ! model_ready )); then
+        install_exporter
+        generate_cpphdl
+        model_ready=1
+      fi
+      "$test_root/.build_XiangShan_cpphdl-common.sh" "$mode" "$generated"
+      ;;
+  esac
+  [[ -x $(simulator_path "$mode") ]] || die "missing simulator for $mode"
+done
+flock -u "$build_lock"
+
+if ((run_tests)); then
+  if (("${#backends[@]}" > 1)); then
+    "$test_root/.compare_XiangShan.sh" "${backends[@]}"
+  else
+    "$test_root/.run_XiangShan.sh" "${backends[0]}"
+  fi
+fi

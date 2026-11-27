@@ -53,6 +53,12 @@ def support_checks(base, cxx):
         'if (firtool_cpphdl::multiply<128>(UINT64_MAX, UINT64_MAX) != firtool_cpphdl::constant<128>({1ULL, UINT64_MAX-1})) return 99;',
         'if (firtool_cpphdl::multiply<65>(cpphdl::logic<8>(255), cpphdl::logic<64>(UINT64_MAX)) != firtool_cpphdl::constant<65>({UINT64_MAX-254, 0ULL})) return 98;',
     ]
+    checks.extend([
+        'auto parity = firtool_cpphdl::constant<129>({1, 0, 1});',
+        'if (cpphdl::reduce_xor(parity)) return 3;',
+        'parity.set(64, 1); parity.bytes[16] |= 0xfe;',
+        'if (!cpphdl::reduce_xor(parity)) return 4;',
+    ])
     source = base / 'support.cpp'
     source.write_text('#include "cpphdl_support.h"\nlong _system_clock=0;\nint main(){\n' + '\n'.join(checks) + '\n}\n')
     binary = base / 'support-check'
@@ -64,9 +70,10 @@ def support_checks(base, cxx):
 def circt_checks(base, emitter, cxx):
     # Both signed and unsigned FIRRTL high-half products arrive as comb bitvectors.
     ir = '''module {
-  hw.module @Multiply(in %lhs : i128, in %rhs : i128, out result : i128) {
+  hw.module @Multiply(in %lhs : i128, in %rhs : i128, out result : i128, out odd : i1) {
     %r = comb.mul %lhs, %rhs : i128
-    hw.output %r : i128
+    %p = comb.parity %r : i128
+    hw.output %r, %p : i128, i1
   }
 }
 '''
@@ -74,6 +81,7 @@ def circt_checks(base, emitter, cxx):
     input_file.write_text(ir)
     mono = run([emitter, input_file, '--single'])
     assert 'firtool_cpphdl::multiply<128>' in mono
+    assert 'cpphdl::reduce_xor(' in mono
     directory = base / 'split-mul'
     run([emitter, input_file, directory])
     assert 'firtool_cpphdl::multiply<128>' in (directory / 'Multiply.cpp').read_text()
@@ -83,9 +91,10 @@ def circt_checks(base, emitter, cxx):
         third_port = ', in %third : i128' if operands == 3 else ''
         third_operand = ', %third' if operands == 3 else ''
         input_file.write_text(f'''module {{
-  hw.module @Multiply(in %lhs : i128, in %rhs : i128{third_port}, out result : i128) {{
+  hw.module @Multiply(in %lhs : i128, in %rhs : i128{third_port}, out result : i128, out odd : i1) {{
     %r = comb.mul %lhs, %rhs{third_operand} : i128
-    hw.output %r : i128
+    %p = comb.parity %r : i128
+    hw.output %r, %p : i128, i1
   }}
 }}
 ''')
@@ -100,7 +109,7 @@ def circt_checks(base, emitter, cxx):
         for a, b, c in cases:
             expected = a * b * (c if operands == 3 else 1) & ((1 << 128)-1)
             checks.append(f'lhs={literal(a)}; rhs={literal(b)}; third={literal(c)}; ++_system_clock; '
-                          f'if(dut.result()!={literal(expected)}) return 1;')
+                          f'if(dut.result()!={literal(expected)} || dut.odd()!={expected.bit_count() % 2}) return 1;')
         for split in (False, True):
             header = 'Multiply.h' if split else 'multiply-mono.h'
             third_binding = 'dut.third=[&]{return third;};' if operands == 3 else ''
@@ -113,6 +122,157 @@ def circt_checks(base, emitter, cxx):
             run([cxx, '-std=c++17', '-fno-strict-aliasing', '-I' + str(ROOT / 'include'),
                  '-I' + str(directory), source, *extra, '-o', base / 'multiply-check'])
             run([base / 'multiply-check'])
+    # A concat with more operands than one emitted chunk must preserve its bit order.
+    width = 130
+    set_bits = {0, 7, 31, 63, 65, 97, 129}
+    operands = ', '.join('%one' if bit in set_bits else '%zero'
+                         for bit in reversed(range(width)))
+    types = ', '.join(['i1'] * width)
+    input_file.write_text(f"""module {{
+  hw.module @WideConcat(in %zero : i1, in %one : i1, out value : i{width}) {{
+    %result = comb.concat {operands} : {types}
+    hw.output %result : i{width}
+  }}
+}}
+""")
+    directory = base / 'split-concat'
+    run([emitter, input_file, directory])
+    source = base / 'concat-check.cpp'
+    source.write_text(f'''#include "WideConcat.h"
+long _system_clock = 0;
+int main() {{
+  WideConcat dut;
+  dut.zero = [] {{ return cpphdl::logic<1>(0); }};
+  dut.one = [] {{ return cpphdl::logic<1>(1); }};
+  dut._assign();
+  const auto result = dut.value();
+  for (unsigned bit = 0; bit < {width}; ++bit) {{
+    const bool expected = {' || '.join(f'bit == {bit}' for bit in sorted(set_bits))};
+    if (result.get(bit) != expected)
+      return 1;
+  }}
+}}
+''')
+    run([cxx, '-std=c++17', '-I' + str(ROOT / 'include'), '-I' + str(directory),
+         source, directory / 'WideConcat.cpp', '-o', base / 'concat-check'])
+    run([base / 'concat-check'])
+    # A data-typed clock port can drive a different domain from a clock-typed port.
+    input_file.write_text('''module {
+  hw.module @MixedClock(in %jtag : !seq.clock, in %fabric : i1, in %data : i1,
+                       out fabric_q : i1, out jtag_q : i1) {
+    %fabric_clock = seq.to_clock %fabric
+    %fabric_result = seq.firreg %data clock %fabric_clock : i1
+    %jtag_result = seq.firreg %data clock %jtag : i1
+    hw.output %fabric_result, %jtag_result : i1, i1
+  }
+  hw.module @ClockTop(in %clock : !seq.clock, in %jtag : !seq.clock, in %data : i1,
+                      out fabric_q : i1, out jtag_q : i1) {
+    %fabric = seq.from_clock %clock
+    %fabric_q, %jtag_q = hw.instance "mixed" @MixedClock(jtag: %jtag: !seq.clock,
+        fabric: %fabric: i1, data: %data: i1) -> (fabric_q: i1, jtag_q: i1)
+    hw.output %fabric_q, %jtag_q : i1, i1
+  }
+}
+''')
+    directory = base / 'split-clock'
+    run([emitter, input_file, directory])
+    source = base / 'clock-check.cpp'
+    source.write_text('''#include "ClockTop.h"
+long _system_clock = 0;
+int main() {
+  ClockTop dut;
+  cpphdl::logic<1> clock = 1, jtag = 0, data = 1;
+  dut.clock = [&] { return &clock; };
+  dut.jtag = [&] { return &jtag; };
+  dut.data = [&] { return &data; };
+  dut._assign();
+  auto step = [&] {
+    ++_system_clock;
+    dut._work(false);
+    dut._strobe();
+  };
+  step();
+  if (!dut.fabric_q() || dut.jtag_q())
+    return 1;
+  clock = 0;
+  jtag = 1;
+  step();
+  if (!dut.jtag_q())
+    return 2;
+  data = 0;
+  step();
+  if (!dut.fabric_q() || dut.jtag_q())
+    return 3;
+}
+''')
+    run([cxx, '-std=c++17', '-I' + str(ROOT / 'include'), '-I' + str(directory),
+         source, directory / 'ClockTop.cpp', directory / 'MixedClock.cpp',
+         '-o', base / 'clock-check'])
+    run([base / 'clock-check'])
+    input_file.write_text('''module {
+  hw.module @ResetLeaf(in %clock : !seq.clock, in %reset : i1, in %data : i1,
+                      out async_q : i1, out sync_q : i1) {
+    %one = hw.constant 1 : i1
+    %a = seq.firreg %data clock %clock reset async %reset, %one : i1
+    %s = seq.firreg %data clock %clock reset sync %reset, %one : i1
+    hw.output %a, %s : i1, i1
+  }
+  hw.module @ResetBranch(in %clock : !seq.clock, in %reset : i1, in %data : i1,
+                        out async_q : i1, out sync_q : i1) {
+    %a, %s = hw.instance "leaf" @ResetLeaf(clock: %clock: !seq.clock,
+        reset: %reset: i1, data: %data: i1) -> (async_q: i1, sync_q: i1)
+    hw.output %a, %s : i1, i1
+  }
+  hw.module @ResetTop(in %clock : !seq.clock, in %enable : i1,
+                     in %reset : i1, in %data : i1, out async_q : i1, out sync_q : i1) {
+    %clock_bit = seq.from_clock %clock
+    %gated_bit = comb.and %clock_bit, %enable : i1
+    %gated = seq.to_clock %gated_bit
+    %a, %s = hw.instance "branch" @ResetBranch(clock: %gated: !seq.clock,
+        reset: %reset: i1, data: %data: i1) -> (async_q: i1, sync_q: i1)
+    hw.output %a, %s : i1, i1
+  }
+}
+''')
+    directory = base / 'split-async-reset'
+    run([emitter, input_file, directory])
+    source = base / 'async-reset-check.cpp'
+    source.write_text('''#include "ResetTop.h"
+long _system_clock = 0;
+int main() {
+  ResetTop dut;
+  cpphdl::logic<1> clock = 1, enable = 0, reset = 1, data = 0;
+  dut.clock = [&] { return &clock; };
+  dut.enable = [&] { return &enable; };
+  dut.reset = [&] { return &reset; };
+  dut.data = [&] { return &data; };
+  dut._assign();
+  auto step = [&] {
+    ++_system_clock;
+    dut._work(false);
+    dut._strobe();
+  };
+  step();
+  if (!dut.async_q() || dut.sync_q())
+    return 1;
+  reset = 0;
+  step();
+  if (!dut.async_q() || dut.sync_q())
+    return 2;
+  enable = 1;
+  step();
+  if (dut.async_q() || dut.sync_q())
+    return 3;
+  reset = 1;
+  step();
+  if (!dut.async_q() || !dut.sync_q())
+    return 4;
+}
+''')
+    run([cxx, '-std=c++17', '-I' + str(ROOT / 'include'), '-I' + str(directory),
+         source, directory / 'ResetTop.cpp', directory / 'ResetBranch.cpp',
+         directory / 'ResetLeaf.cpp', '-o', base / 'async-reset-check'])
+    run([base / 'async-reset-check'])
     # Required parameters have no extern declaration defaults; instance bindings
     # must supply their concrete values, including values wider than 64 bits.
     def parameter_ir(second=123456789012345678901234567890):

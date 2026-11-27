@@ -1321,11 +1321,23 @@ public:
         return order;
     }
 
-    // Compatibility entry point; implementation lives in the native backend.
+    // The command-line drivers use guarded delta memoization for pure graphs.
+    void emitNative(const std::string& path, unsigned chunkSize, unsigned threads,
+                    bool memoizeDeltas, unsigned splitChunks,
+                    bool hostOverlap = false, bool balanceLanes = false);
+
+    void emit(const std::string& path) {
+#ifdef CPPHDL_NATIVE_DEFAULT_MEMOIZATION
+        emitNative(path, 0, CPPHDL_NATIVE_THREADS, true, 0);
+#else
+        emit(path, 0);
+#endif
+    }
+
     // hostOverlap keeps observable sinks on the caller so an external host
     // continuation can run while workers prepare inactive register state.
     // balanceLanes spreads sink work instead of compacting overlapping cones.
-    void emit(const std::string& path, unsigned chunkSize = 0, unsigned threads = CPPHDL_NATIVE_THREADS,
+    void emit(const std::string& path, unsigned chunkSize, unsigned threads = CPPHDL_NATIVE_THREADS,
               bool hostOverlap = false, bool balanceLanes = false, bool memoizeChunks = false,
               bool memoizeNextWords = false, bool memoizeDeltas = false, unsigned splitChunks = 0);
 

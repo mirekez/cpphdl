@@ -63,3 +63,47 @@ result = run([args.cpphdl, '--lower-cpp-graph', fixture, work / 'bad-memo.graph.
 if not result.returncode or 'unbound C++ declaration: _system_clock' not in result.stdout:
     raise AssertionError('effectful clock guard was discarded: ' + result.stdout)
 print('modified memoization guard rejection PASS')
+
+fixture = work / 'deep-firtool-memo.cc'
+depth = 384
+getters = []
+for index in range(depth):
+    name = f'producer{index}'
+    source = 'data_in()' if index == 0 else f'producer{index - 1}()'
+    getters.append(f'''    Word {name}_cache{{}};
+    long {name}_clock = -1;
+    Word& {name}() {{
+        if ({name}_clock == _system_clock) return {name}_cache;
+        {name}_clock = _system_clock;
+        return {name}_cache = Word(uint64_t({source}) + 1);
+    }}''')
+getter_definitions = '\n'.join(getters)
+fixture.write_text(f'''#include "cpphdl.h"
+class DeepMemo : public cpphdl::Module {{
+public:
+    using Word = cpphdl::logic<32>;
+    _PORT(Word) data_in, result_out;
+{getter_definitions}
+    void _assign() {{ result_out = _ASSIGN(producer{depth - 1}()); }}
+}};
+extern DeepMemo cpphdl_top;
+#ifdef CHECK_DEEP_MEMO
+#include "model.h"
+long _system_clock = 0;
+int main() {{
+    cpphdl_native::Model model;
+    for (uint32_t data : {{0u, 0x12345678u, 0xffffffffu}}) {{
+        model.data[0] = data;
+        model.eval();
+        if (model.result[0] != uint32_t(data + {depth}u)) return 1;
+    }}
+}}
+#endif
+''')
+output = work / 'deep-firtool-memo'
+run([args.cpphdl, '--native-graph', '--top', 'cpphdl_top', '--output', output,
+     '--cxx', args.cxx, fixture])
+run([args.cxx, '-std=c++23', '-O2', '-DCHECK_DEEP_MEMO', '-I' + str(root / 'include'),
+     '-I' + str(output), fixture, '-o', output / 'check'])
+run([output / 'check'])
+print('deep firtool memoized getter chain PASS')

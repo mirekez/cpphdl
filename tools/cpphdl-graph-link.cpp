@@ -2,6 +2,7 @@
 #include <cpphdl_graph_native.h>
 #include <iostream>
 #include <cstdlib>
+#include <string_view>
 
 using namespace cpphdl::graph;
 struct Instance {
@@ -10,11 +11,18 @@ struct Instance {
 };
 
 int main(int argc, char** argv) {
-    if (argc < 3 || argc > 5) return 2;
+    const std::string_view option = argc > 1 ? argv[argc - 1] : "";
+    const bool memoizeDeltas = option != "--no-memoize-deltas";
+    if (option == "--memoize-deltas" || !memoizeDeltas) --argc;
+    if (argc < 3 || argc > 6) {
+        std::cerr << "usage: cpphdl-graph-link plan model.h [chunk-size [threads [split-chunks]]] "
+                     "[--memoize-deltas|--no-memoize-deltas]\n";
+        return 2;
+    }
     try {
         // The existing Chipyard build scripts propagate this optimizer setting
         // to the linker. A positional override also supports standalone tools.
-        const char* threadArgument = argc == 5 ? argv[4] : std::getenv("CPPHDL_OPTIMIZE_THREADS");
+        const char* threadArgument = argc >= 5 ? argv[4] : std::getenv("CPPHDL_OPTIMIZE_THREADS");
         unsigned threads = 1;
         if (threadArgument) {
             std::string text = threadArgument;
@@ -140,12 +148,14 @@ int main(int argc, char** argv) {
         graph.optimize(); graph.compact();
         std::ofstream serialized(std::string(argv[2]) + ".graph"); graph.save(serialized);
         unsigned chunkSize = argc >= 4 ? std::stoul(argv[3]) : 512;
+        unsigned splitChunks = argc >= 6 ? std::stoul(argv[5]) : 0;
         if (!chunkSize) throw std::runtime_error("chunk size must be positive");
         // Reserve a caller lane for host work only when at least two lanes
         // remain for register cones. Keep the existing one/two-thread schedules.
         // Distributed sinks must finish before host callbacks: otherwise all
         // observable cones are pinned to one caller regardless of CPU count.
-        graph.emit(argv[2], chunkSize, threads, hosts != 0 && threads >= 3 && !balanceLanes, balanceLanes);
+        graph.emitNative(argv[2], chunkSize, threads, memoizeDeltas, splitChunks,
+                         hosts != 0 && threads >= 3 && !balanceLanes, balanceLanes);
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "graph link: " << error.what() << '\n'; return 1;

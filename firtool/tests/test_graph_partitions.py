@@ -115,8 +115,13 @@ for value in ('', '2', 'true', '-1'):
     assert not rejected_output.exists()
 print('partitioned graph: invalid lane-balancing settings rejected PASS')
 print(run([linker, partitions / 'link.plan', work / 'model.h', '2']))
+default_model = (work / 'model.h').read_text()
+assert '__cpphdl_delta_memoization = true' in default_model
+assert '__cpphdl_write_tracking = true' in default_model
+assert '__cpphdl_owned_memories = false' in default_model
+assert '__cpphdl_cached_next_words = 0;' not in default_model
 if args.threads > 1:
-    assert '__cpphdl_thread_count = ' + str(args.threads) in (work/'model.h').read_text()
+    assert '__cpphdl_thread_count = ' + str(args.threads) in default_model
 (work / 'check.cpp').write_text('''#include "Parent.cpp"
 #include "Leaf.cpp"
 #include "model.h"
@@ -137,9 +142,17 @@ int main() {
  std::puts("partitioned graph: enables, reset arguments, ROMs and independent RAMs PASS (2048 cycles)");
 }
 ''')
-print(run([args.cxx, '-std=c++23', '-O2', '-DPARTITION_REFERENCE_TEST', '-I' + str(root.parent / 'include'), '-I' + str(source),
-           '-I' + str(work), work / 'check.cpp', '-o', work / 'check']))
-print(run([work / 'check']))
+for options in ([], ['--no-memoize-deltas']):
+    if options:
+        print(run([linker, partitions / 'link.plan', work / 'model.h', '2', *options]))
+        uncached_model = (work / 'model.h').read_text()
+        assert '__cpphdl_delta_memoization = false' in uncached_model
+        assert '__cpphdl_write_tracking = false' in uncached_model
+        assert '__cpphdl_cached_next_words = 0;' in uncached_model
+    print(run([args.cxx, '-std=c++23', '-O2', '-DPARTITION_REFERENCE_TEST',
+               '-I' + str(root.parent / 'include'), '-I' + str(source),
+               '-I' + str(work), work / 'check.cpp', '-o', work / 'check']))
+    print(run([work / 'check']))
 
 # An external module is a host boundary: no implementation is lowered, and
 # all its inputs and lifecycle controls must come from the same snapshot.
@@ -225,11 +238,19 @@ print(run([args.cxx, '-std=c++23', '-O2', '-I' + str(root.parent / 'include'), '
            '-I' + str(work), work / 'host-check.cpp', '-o', work / 'host-check']))
 print(run([work / 'host-check']))
 
-# Explicit zero must preserve the default generated schedule. Balanced linking
-# must publish the same host snapshot without reserving host-overlap lanes.
+# Test the memoized snapshot with host overlap. An explicit memo flag or a
+# zero balance flag must match the default, and balanced linking must publish
+# the same snapshot without reserving host-overlap lanes.
 print(run([linker, partitions / 'link.plan', work / 'host-model.h', '2', '3']))
 default_host_model = (work / 'host-model.h').read_text()
 assert '__cpphdl_host_overlap' in default_host_model
+assert '__cpphdl_delta_memoization = true' in default_host_model
+print(run([linker, partitions / 'link.plan', work / 'host-model.h', '2', '3', '--memoize-deltas']))
+assert (work / 'host-model.h').read_text() == default_host_model
+print(run([args.cxx, '-pthread', '-std=c++23', '-O2',
+           '-I' + str(root.parent / 'include'), '-I' + str(source), '-I' + str(work),
+           work / 'host-check.cpp', '-o', work / 'overlap-host-check']))
+print(run([work / 'overlap-host-check']))
 print(run([linker, partitions / 'link.plan', work / 'host-model.h', '2', '3'],
           {'CPPHDL_BALANCE_LANES': '0'}))
 assert (work / 'host-model.h').read_text() == default_host_model

@@ -86,6 +86,7 @@ class Lowering {
     std::vector<size_t> getterPathDepth;
     std::map<QualType, unsigned> widths;
     std::vector<std::string> stack;
+    size_t firtoolMemoDepth = 0;
     bool reportProgress = std::getenv("CPPHDL_GRAPH_PROGRESS") != nullptr;
     unsigned progressCalls = 0;
     std::chrono::steady_clock::time_point lastProgress = std::chrono::steady_clock::now();
@@ -175,6 +176,12 @@ class Lowering {
         if (statement) location = " at " + statement->getBeginLoc().printToString(context.getSourceManager());
         for (const auto& entry : stack) location += "\n  in " + entry;
         throw std::runtime_error(message + location);
+    }
+    void checkCallDepth() {
+        // Firtool memo getters represent hardware data dependencies. Long
+        // decoder mux chains should not consume the ordinary C++ call budget.
+        if (stack.size() - firtoolMemoDepth > 256) fail("C++ call nesting limit");
+        if (firtoolMemoDepth > 4096) fail("firtool combinational dependency nesting limit");
     }
     QualType clean(QualType type) { return type.getNonReferenceType().getUnqualifiedType().getCanonicalType(); }
     std::string declarationName(const NamedDecl* declaration) {
@@ -1154,7 +1161,7 @@ class Lowering {
         llvm::SaveAndRestore<std::string> scope(graph.currentScope, oneClockDepth ? graph.currentScope : closure->scope);
         if (!function) function = closure->expression->getCallOperator();
         instantiate(function);
-        if (stack.size() > 256) fail("C++ call nesting limit");
+        checkCallDepth();
         auto savedObject = object; auto savedLocals = locals;
         auto localBegin = localNames.size();
         llvm::SaveAndRestore functionLocals(functionSerialBegin, serial);
@@ -1178,18 +1185,18 @@ class Lowering {
         if (!member || !isa<CXXThisExpr>(member->getBase()->IgnoreParenImpCasts())) return nullptr;
         return dyn_cast<FieldDecl>(member->getMemberDecl());
     }
-    void recognizeFirtoolMemo(const FunctionDecl* function) {
+    bool recognizeFirtoolMemo(const FunctionDecl* function) {
         auto body = dyn_cast_or_null<CompoundStmt>(function->getBody());
-        if (!body || body->size() != 3 || !function->param_empty() || !function->getReturnType()->isReferenceType()) return;
+        if (!body || body->size() != 3 || !function->param_empty() || !function->getReturnType()->isReferenceType()) return false;
         auto first = body->body_begin();
         auto guard = dyn_cast<IfStmt>(*first);
         auto update = dyn_cast<BinaryOperator>(*(first + 1));
         auto final = dyn_cast<ReturnStmt>(*(first + 2));
-        if (!guard || guard->getElse() || guard->getInit() || guard->getConditionVariable() || !update || !final) return;
+        if (!guard || guard->getElse() || guard->getInit() || guard->getConditionVariable() || !update || !final) return false;
         auto condition = dyn_cast<BinaryOperator>(guard->getCond()->IgnoreParenImpCasts());
         auto cached = dyn_cast<ReturnStmt>(guard->getThen());
         if (!condition || condition->getOpcode() != BO_EQ || !cached || update->getOpcode() != BO_Assign ||
-            !cached->getRetValue() || !isa<MemberExpr>(cached->getRetValue()->IgnoreParenImpCasts())) return;
+            !cached->getRetValue() || !isa<MemberExpr>(cached->getRetValue()->IgnoreParenImpCasts())) return false;
         auto stamp = returnedMember(condition->getLHS());
         auto storage = returnedMember(cached->getRetValue());
         auto isClock = [](const Expr* e) {
@@ -1201,9 +1208,10 @@ class Lowering {
             storage->getNameAsString() != function->getNameAsString() + "_cache" ||
             !isClock(condition->getRHS()) || !isClock(update->getRHS()) ||
             returnedMember(update->getLHS()) != stamp || !assigned || assigned->getOperator() != OO_Equal ||
-            returnedMember(final->getRetValue()) != storage) return;
+            returnedMember(final->getRetValue()) != storage) return false;
         firtoolMemoStatements.insert(*first);
         firtoolMemoStatements.insert(*(first + 1));
+        return true;
     }
     const FieldDecl* returnedField(const FunctionDecl* function) {
         const FieldDecl* result = nullptr;
@@ -1359,7 +1367,7 @@ class Lowering {
                     fail("cross-clock lifecycle call: " + name);
         if (name.starts_with("_reset_") && !resetting) fail("reset handler called outside reset phase");
         std::string key = receiver.key + "::" + name;
-        recognizeFirtoolMemo(function);
+        bool firtoolMemo = recognizeFirtoolMemo(function);
         auto returnStorage = function->getReturnType()->isReferenceType() ? returnedField(function) : nullptr;
         bool cache = isa<CXXMethodDecl>(function) && module(receiver.type) && function->param_empty() && returnStorage;
         bool refresh = false;
@@ -1383,7 +1391,8 @@ class Lowering {
             }
         }
         auto effectsBefore = effectCount;
-        if (stack.size() > 256) fail("C++ call nesting limit");
+        checkCallDepth();
+        llvm::SaveAndRestore memoDepth(firtoolMemoDepth, firtoolMemoDepth + (firtoolMemo && cache));
         auto savedObject = object; auto savedLocals = locals;
         auto localBegin = localNames.size();
         llvm::SaveAndRestore functionLocals(functionSerialBegin, serial);

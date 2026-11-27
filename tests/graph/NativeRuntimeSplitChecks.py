@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check ordered RAM commits across generated native compilation units."""
+"""Check register updates and RAM commits across native compilation units."""
 import argparse
 import os
 from pathlib import Path
@@ -40,6 +40,12 @@ int main(int argc,char**argv){
  g.states.push_back({counter,g.binary("add",counter,constant(3,32),32),slice(enable,0,1),-1,false,{},{}});
  g.states.push_back({counter,counter,slice(enable,8,1),-1,false,{},{}});
  g.ports.push_back({"counter",counter,false});
+ auto lag=g.add("state",32,constant(0,32),{},{},"lag");
+ g.states.push_back({lag,counter,{1},-1,false,{},{}});
+ g.ports.push_back({"lag",lag,false});
+ auto held=g.add("state",32,constant(99,32),{},{},"held");
+ g.states.push_back({held,data,{1},-1,false,{},{}});
+ g.ports.push_back({"held",held,false});
  Value bank;
  for(unsigned i=0;i<16;++i) {
   auto word=g.add("state",32,constant(i,32),{},{},"bank"+std::to_string(i));
@@ -51,15 +57,21 @@ int main(int argc,char**argv){
  g.attributes.push_back({"","native.cache_simple_transactions","1"});
  g.attributes.push_back({"","native.cache_small_memory_commits","1"});
  g.attributes.push_back({"","native.cache_memory_commits","1"});
- g.emit(argv[1],2,3,false,true,true,false,true,1);
- std::ofstream(std::string(argv[1])+".state.h") << "#define CPPHDL_TEST_BANK0 state" << Graph::owner(g.ports.back().bits[0]) << "\n";
+ const bool scalar=argc>2;
+ g.emit(argv[1],2,scalar?1:3,false,true,true,true,true,1);
+ std::ofstream(std::string(argv[1])+".state.h") << "#define CPPHDL_TEST_BANK0 state" << Graph::owner(g.ports.back().bits[0]) << "\n"
+     << "#define CPPHDL_TEST_HELD state" << Graph::owner(g.ports[g.ports.size()-2].bits[0]) << "\n";
 }
 ''')
     (w/'run.cpp').write_text(r'''
 #include "model.h"
 #include "model.h.state.h"
+#include <algorithm>
 #include <array>
 #include <cstdio>
+#ifndef CPPHDL_TEST_SCALAR
+static_assert(cpphdl_native::Model::__cpphdl_sparse_state_groups>0);
+#endif
 int main(){
  cpphdl_native::Model g;std::array<uint32_t,8> memory{};unsigned counter=0;
  std::array<uint32_t,16> bank{};for(unsigned i=0;i<16;++i)bank[i]=i;
@@ -67,10 +79,11 @@ int main(){
   const unsigned address=t%8, mask=t%11==0?0:((t*73)^511)&511;
   g.address[0]=address;g.data[0]=t*101;g.enable[0]=mask;
   for(unsigned i=0;i<9;++i)if(mask&(1u<<i))memory[address]=t*101+i;
+  const auto previous=counter;
   if(!(mask&256))counter += mask&1 ? 3 : 1;
   for(unsigned i=0;i<16;++i)if(mask&(1u<<(i%9)))bank[i]=t*101;
   g.step();
-  if(g.result[0]!=memory[address]||g.counter[0]!=counter||g.bank!=bank)return 1;
+  if(g.result[0]!=memory[address]||g.counter[0]!=counter||g.lag[0]!=previous||g.held[0]!=t*101||g.bank!=bank)return 1;
   for(unsigned i=0;i<8;++i)if(g.memory0[i][0]!=memory[i])return 2;
  }
  // A failing transaction must not commit any earlier write helper or state.
@@ -87,21 +100,30 @@ int main(){
   try{g.step();return 7;}catch(const std::out_of_range&){}
   if(retry==0){auto copy=g;g=copy;}
   g.address[0]=0;g.eval(false);g.address[0]=15;
-  if(g.counter[0]!=counter||g.bank!=bank)return 8;
+  if(g.counter[0]!=counter||g.held[0]!=79*101||g.bank!=bank)return 8;
  }
  g.address[0]=0;g.enable[0]=1;g.step();counter+=3;
  for(unsigned i=0;i<16;++i)if(i%9==0)bank[i]=777;
- if(g.counter[0]!=counter||g.bank!=bank||g.memory0[0][0]!=777)return 9;
+ if(g.counter[0]!=counter||g.held[0]!=777||g.bank!=bank||g.memory0[0][0]!=777)return 9;
  g.enable[0]=0;
  for(unsigned idle=0;idle<32;++idle) {
   g.step();++counter;
-  if(g.counter[0]!=counter||g.bank!=bank)return 10;
+  if(g.counter[0]!=counter||g.lag[0]!=counter-1||g.held[0]!=777||g.bank!=bank)return 10;
+#ifdef CPPHDL_TEST_SCALAR
+  if(idle>=2 && std::count(g.__cpphdl_prepared_state.begin(),g.__cpphdl_prepared_state.end(),true)!=2)return 12;
+#endif
  }
+#ifdef CPPHDL_TEST_SCALAR
+ g.CPPHDL_TEST_BANK0=123456;
+ g.CPPHDL_TEST_HELD=123456;
+#else
  g.__cpphdl_state[g.__cpphdl_current].CPPHDL_TEST_BANK0=123456;
+ g.__cpphdl_state[g.__cpphdl_current].CPPHDL_TEST_HELD=123456;
+#endif
  bank[0]=123456;g.__cpphdl_invalidate_state();
  for(unsigned idle=0;idle<4;++idle) {
   g.step();++counter;
-  if(g.counter[0]!=counter||g.bank!=bank)return 11;
+  if(g.counter[0]!=counter||g.held[0]!=777||g.bank!=bank)return 11;
  }
  puts("PASS split native runtime: write/state priority, disabled ports, cache invalidation, failed transaction");
 }
@@ -114,3 +136,13 @@ int main(){
     run([*flags, w/'run.cpp', *sorted(w.glob('model.part.*.cpp')), '-o', w/'run'])
     for mode in ('serial', 'parallel', 'auto'):
         run([w/'run'], env=dict(os.environ, CPPHDL_NATIVE_DISPATCH=mode), timeout=30)
+    scalar = w/'scalar'
+    scalar.mkdir()
+    run([w/'emit', scalar/'model.h', 'scalar'])
+    generated = (scalar/'model.h').read_text()
+    if any(marker not in generated for marker in ('__cpphdl_prepare_state_1', '__cpphdl_prepared_state')):
+        raise RuntimeError('Test did not exercise split and cached scalar state updates')
+    (scalar/'run.cpp').write_text((w/'run.cpp').read_text())
+    run([*flags, '-DCPPHDL_TEST_SCALAR', scalar/'run.cpp',
+         *sorted(scalar.glob('model.part.*.cpp')), '-o', scalar/'run'])
+    run([scalar/'run'], timeout=30)

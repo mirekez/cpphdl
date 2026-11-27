@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/.XiangShan-common.sh"
+
+backend=${1:?usage: .run_XiangShan.sh BACKEND [IMAGE]}
+(( $# <= 2 )) || die "expected BACKEND and an optional raw RV64 image"
+sim=$(simulator_path "$backend")
+workload=${XIANGSHAN_WORKLOAD:-short}
+if [[ -z ${XIANGSHAN_WORKLOAD:-} && $# == 2 &&
+      ${2##*/} != rocket64-mmul-short.bin ]]; then
+  workload=full
+fi
+select_workload "$workload"
+image=${2:-"$image"}
+[[ -x "$sim" ]] || die "missing $backend simulator at $sim (run .build_XiangShan.sh $backend)"
+[[ -s "$image" ]] || die "missing RV64 image at $image (run .build_XiangShan_workload.sh)"
+image=$(realpath "$image")
+cycles=${XIANGSHAN_MAX_CYCLES:-100000000}
+positive_integer XIANGSHAN_MAX_CYCLES "$cycles"
+timeout=${XIANGSHAN_TIMEOUT:-7200s}
+log=${XIANGSHAN_TEST_LOG:-"$build_root/logs/$backend.log"}
+mkdir -p "$(dirname "$log")"
+timing=${XIANGSHAN_TIMING_FILE:-"$log.seconds"}
+args=()
+case "$backend" in
+  verilator)
+    args=(-i "$image" --no-diff --no-snapshot -s 1 -C "$cycles" --ram-size 128MB)
+    ;;
+  *)
+    export CPPHDL_MAX_CYCLES="$cycles"
+    args=("$image")
+    ;;
+esac
+export NOOP_HOME="$xs_root"
+
+printf 'Running XiangShan %s with %s\n' "$backend" "$image"
+if ! LC_ALL=C /usr/bin/time -f '%e' -o "$timing" \
+    timeout "$timeout" "$sim" "${args[@]}" </dev/null 2>&1 | tee "$log"; then
+  die "XiangShan $backend simulation failed (see $log)"
+fi
+grep -Fxq "$expected" "$log" || die "matrix signature missing in $log"
+grep -Fq 'HIT GOOD TRAP' "$log" || die "XiangShan did not report a good trap in $log"
+printf 'XiangShan %s PASS (%ss)\n' "$backend" "$(<"$timing")"

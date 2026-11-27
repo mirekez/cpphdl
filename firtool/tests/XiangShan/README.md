@@ -1,0 +1,89 @@
+# XiangShan RV64 matrix benchmark
+
+This test builds a single-core `MinimalConfig` from the pinned XiangShan
+revision and boots one raw RV64 image in the upstream Verilator emulator and
+the C++HDL simulator. The image compiles the same [matrix workload](../../rocket64_mmul.c)
+used for Rocket64 and adds a bare-metal entry point, UART output, and a XiangShan
+simulation trap. Each run must print the expected matrix signature and reach a
+good trap before it counts toward the comparison.
+
+## Build and run
+
+Run the default comparison from this directory.
+
+```sh
+./.build_XiangShan.sh --run-tests
+```
+
+The default command builds Verilator and plain C++HDL. To include the optimized
+comb schedule and the native graph, first build the main repository's `cpphdl`
+tool, then select all backends.
+
+```sh
+cmake --build ../../../build --target cpphdl --parallel 2
+./.build_XiangShan.sh all --run-tests
+```
+
+| Backend | Build | Run |
+| --- | --- | --- |
+| Upstream Verilator | `./.build_XiangShan_verilator.sh` | `./.run_XiangShan_verilator.sh` |
+| Direct C++HDL | `./.build_XiangShan_cpphdl.sh` | `./.run_XiangShan_cpphdl.sh` |
+| Optimized combs | `./.build_XiangShan_cpphdl-optimize-combs.sh` | `./.run_XiangShan_cpphdl-optimize-combs.sh` |
+| Native graph | `./.build_XiangShan_cpphdl-native-graph.sh` | `./.run_XiangShan_cpphdl-native-graph.sh` |
+
+Use `./.compare_XiangShan.sh` to time existing Verilator and plain C++HDL builds
+or list the desired backends, including `verilator`, as arguments. The script
+runs the backends sequentially and reports median simulator wall time and the
+ratio of Verilator time to each backend's time. `XIANGSHAN_RUNS` defaults to
+three. Each comparison keeps its raw logs, timings, and summary under
+`build/logs/compare.*`.
+
+The default workload is one 4×4 multiply plus the RV64 instruction checks.
+Use `XIANGSHAN_WORKLOAD=full` to run the original eight 16×16 rounds. For an
+existing simulator build, `./.build_XiangShan_workload.sh` rebuilds both images
+without rebuilding the simulators.
+
+```sh
+XIANGSHAN_RUNS=1 ./.compare_XiangShan.sh verilator native-graph
+```
+
+The RV64 workload and every simulator backend compile with `-O2`. Verilator
+uses `-O2` for RTL translation and for the fast model code, slow model code,
+and runtime library. The simulator binaries are under `build/o2/`.
+
+## Tools and artifacts
+
+The build requires Linux, Git, curl, GNU Make and time, CMake, Python 3, Java 17,
+Verilator 5, a C++23 host compiler, and an RV64 bare-metal GCC with binutils.
+Set `CROSS_COMPILE` to a toolchain prefix including the trailing hyphen when
+using a prefix other than `riscv64-unknown-elf-`. The installer fetches the
+pinned XiangShan source and submodules into `XiangShan/` and downloads the
+revision's Mill launcher if needed. It uses this repository's locked CIRCT SDK
+for the upstream SystemVerilog lowering and compiles a separate patched
+firtool for direct C++HDL export. `CPPHDL_CIRCT_PREFIX` and `CPPHDL_FIRTOOL`
+can reuse an SDK and exporter already installed elsewhere.
+
+The local XiangShan patch skips packaging prebuilt reference binaries and
+retains the trap status and PC in XiangShan's basic DiffTest configuration.
+Chisel writes FIRRTL before the selected firtool starts, so the JVM and the
+lowering pass can use the same memory in succession.
+Both backends use this configuration with reference comparison disabled.
+They boot the same image through the same flash trampoline and use 128 MiB of
+simulation RAM. The C++HDL runtime implements the simulator's flash, memory,
+UART, and trap interfaces.
+
+- `XIANGSHAN_BUILD_JOBS`, `CPPHDL_BUILD_JOBS`, `CPPHDL_FIRTOOL_JOBS`, and
+  `CPPHDL_GRAPH_JOBS` control build parallelism and default to one.
+- `XIANGSHAN_JAVA_HEAP` controls the Chisel elaborator heap and defaults to
+  `7G`. Scala compilation and simulator generation also need host memory.
+- `CXX` selects the host compiler for both Verilator and C++HDL.
+- `CPPHDL_OPTIMIZE_THREADS` selects execution threads for the optimized
+  backends. The default is one.
+- The native graph uses delta memoization. Set
+  `XIANGSHAN_NATIVE_MEMOIZE_DELTAS=0` when building it for an uncached
+  comparison.
+- `XIANGSHAN_TIMEOUT` and `XIANGSHAN_MAX_CYCLES` default to `7200s` and
+  `100000000`. They apply to every backend.
+
+The generated C++HDL and the workload ELF, raw image, and disassembly are
+under `build/`. Upstream FIRRTL and SystemVerilog are under `XiangShan/build/`.

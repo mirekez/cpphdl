@@ -28,6 +28,11 @@ def main(arguments=None):
                         help='bound native function size; ordinary C++ graphs serialize without a giant C++ literal')
     parser.add_argument('--split-chunks', type=int, default=0,
                         help='maximum chunk functions per separately compiled translation unit (0: header-only)')
+    memoization = parser.add_mutually_exclusive_group()
+    memoization.add_argument('--memoize-deltas', action='store_true', default=True,
+                             help='skip unchanged chunk inputs and reuse next-state words (default for pure graphs)')
+    memoization.add_argument('--no-memoize-deltas', dest='memoize_deltas', action='store_false',
+                             help='emit the uncached schedule')
     parser.add_argument('--optimize-threads', type=int, default=1,
                         help='native evaluation lanes, including the caller (1..256; default: 1)')
     parser.add_argument('--top', help='root variable in ordinary C++HDL C++ (no hdlcpp graph mode)')
@@ -51,7 +56,7 @@ def main(arguments=None):
         parser.error('output must be a new or empty directory')
     manifest = {'backend': 'cpphdl-native-graph', 'status': 'building', 'commands': [],
                 'optimize_threads': args.optimize_threads, 'chunk_size': args.chunk_size,
-                'split_chunks': args.split_chunks}
+                'split_chunks': args.split_chunks, 'memoize_deltas_requested': args.memoize_deltas}
     try:
         source = args.source.resolve(strict=True)
         if source.suffix not in ('.cc', '.cpp', '.cxx'):
@@ -98,14 +103,15 @@ def main(arguments=None):
                  str(graph_source), args.top, '--final-native', *clocks, '--', '-std=c++23', '-I' + str(include),
                  *args.frontend_flag], 'cpp-to-graph')
         run([compiler, '-std=c++23', '-O1', '-I' + str(include),
-             '-DCPPHDL_NATIVE_THREADS=' + str(args.optimize_threads), str(graph_source),
+             '-DCPPHDL_NATIVE_THREADS=' + str(args.optimize_threads),
+             *(['-DCPPHDL_NATIVE_DEFAULT_MEMOIZATION'] if args.memoize_deltas else []), str(graph_source),
              '-o', str(output / 'lower')] if not args.chunk_size else
             [compiler, '-std=c++23', '-O1', '-I' + str(include), str(emitter),
              '-o', str(output / 'lower')], 'build-graph-compiler')
         run([str(output / 'lower'), str(output / 'model.h')] if not args.chunk_size else
             [str(output / 'lower'), str(graph_source), str(output / 'model.h'),
              str(args.chunk_size), str(args.optimize_threads), str(output / 'memories.tsv'),
-             str(args.split_chunks)], 'lower')
+             str(args.split_chunks), *([] if args.memoize_deltas else ['--no-memoize-deltas'])], 'lower')
         parts = sorted(output.glob('model.part.*.cpp'))
         if runner:
             run([compiler, '-std=c++23', '-O2', '-I' + str(output), '-I' + str(include),

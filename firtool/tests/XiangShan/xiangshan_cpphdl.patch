@@ -1,0 +1,128 @@
+diff --git a/Makefile b/Makefile
+index 4bb99ed4b..8b46dc2fc 100644
+--- a/Makefile
++++ b/Makefile
+@@ -56,10 +56,14 @@ endif
+ # common chisel args
+ FPGA_MEM_ARGS = --firtool-opt "--repl-seq-mem --repl-seq-mem-file=$(TOP).$(RTL_SUFFIX).conf"
+ SIM_MEM_ARGS = --firtool-opt "--repl-seq-mem --repl-seq-mem-file=$(SIM_TOP).$(RTL_SUFFIX).conf"
+-MFC_ARGS = --dump-fir --target systemverilog --split-verilog \
+-           --firtool-opt "-O=release --disable-annotation-unknown --lowering-options=explicitBitcast,disallowLocalVariables,disallowPortDeclSharing,locationInfoStyle=none"
++MFC_OPTS = -O=release --disable-annotation-unknown --lowering-options=explicitBitcast,disallowLocalVariables,disallowPortDeclSharing,locationInfoStyle=none
++MFC_ARGS = --dump-fir --target systemverilog --split-verilog --firtool-opt "$(MFC_OPTS)"
+ RELEASE_ARGS += $(MFC_ARGS)
++ifeq ($(XIANGSHAN_BASIC_DIFF),1)
++DEBUG_ARGS += --target chirrtl
++else
+ DEBUG_ARGS += $(MFC_ARGS)
++endif
+ PLDM_ARGS += $(MFC_ARGS)
+ 
+ ifneq ($(XSTOP_PREFIX),)
+@@ -114,7 +118,9 @@ endif
+ 
+ # emu for the release version
+ RELEASE_ARGS += --fpga-platform --disable-all --remove-assert --reset-gen --firtool-opt --ignore-read-enable-mem
++ifneq ($(XIANGSHAN_BASIC_DIFF),1)
+ DEBUG_ARGS   += --enable-difftest
++endif
+ PLDM_ARGS    += --fpga-platform --enable-difftest
+ ifeq ($(RELEASE),1)
+ override SIM_ARGS += $(RELEASE_ARGS)
+@@ -162,6 +168,25 @@ $(TOP_V): $(SCALA_FILE)
+ 
+ verilog: $(TOP_V)
+ 
++ifeq ($(XIANGSHAN_BASIC_DIFF),1)
++SIM_TOP_FIR = $(RTL_DIR)/$(SIM_TOP).fir
++XIANGSHAN_FIRTOOL ?= firtool
++.DELETE_ON_ERROR:
++
++$(SIM_TOP_FIR): $(SCALA_FILE) $(TEST_FILE) Makefile
++	mkdir -p $(@D)
++	$(TIME_CMD) mill -i xiangshan.test.runMain $(SIMTOP) \
++		--target-dir $(@D) --config $(CONFIG) --issue $(ISSUE) \
++		--num-cores $(NUM_CORES) $(SIM_ARGS) --full-stacktrace
++
++.PHONY: sim-firrtl
++sim-firrtl: $(SIM_TOP_FIR)
++
++$(SIM_TOP_V): $(SIM_TOP_FIR)
++	$(TIME_CMD) "$(XIANGSHAN_FIRTOOL)" "$<" $(MFC_OPTS) \
++		--repl-seq-mem --repl-seq-mem-file=$(SIM_TOP).$(RTL_SUFFIX).conf \
++		--split-verilog -o=$(@D)
++else
+ $(SIM_TOP_V): $(SCALA_FILE) $(TEST_FILE)
+ 	mkdir -p $(@D)
+ 	@echo -e "\n[mill] Generating Verilog files..." > $(TIMELOG)
+@@ -169,6 +194,7 @@ $(SIM_TOP_V): $(SCALA_FILE) $(TEST_FILE)
+ 	$(TIME_CMD) mill -i xiangshan.test.runMain $(SIMTOP)    \
+ 		--target-dir $(@D) --config $(CONFIG) --issue $(ISSUE) $(SIM_MEM_ARGS)		\
+ 		--num-cores $(NUM_CORES) $(SIM_ARGS) --full-stacktrace
++endif
+ 	$(MEM_GEN_SEP) "$(MEM_GEN)" "$@.conf" "$(@D)"
+ 	@git log -n 1 >> .__head__
+ 	@git diff >> .__diff__
+diff --git a/build.sc b/build.sc
+index a82f04428..991e8fa28 100644
+--- a/build.sc
++++ b/build.sc
+@@ -255,7 +255,10 @@ object xiangshan extends XiangShanModule with HasChisel with ScalafmtModule {
+ 
+   def macrosModule = macros
+ 
+-  override def forkArgs = Seq("-Xmx40G", "-Xss256m")
++  override def forkArgs = Seq(
++      "-Xmx" + sys.env.getOrElse("XIANGSHAN_JAVA_HEAP", "40G"),
++      "-Xss32m", "-XX:ActiveProcessorCount=4"
++    )
+ 
+   override def ivyDeps = super.ivyDeps() ++ Agg(
+     defaultVersions("chiseltest"),
+@@ -307,14 +310,6 @@ object xiangshan extends XiangShanModule with HasChisel with ScalafmtModule {
+     difftest_srcs.foreach { f =>
+       os.copy(pwd / "difftest" / f, destDir / "difftest-src" / f, createFolders = true)
+     }
+-
+-    // package ready-to-run binary as resources
+-    val ready_to_run = Seq("riscv64-nemu-interpreter-dual-so",
+-                           "riscv64-nemu-interpreter-so",
+-                           "riscv64-spike-so")
+-    ready_to_run.foreach { f =>
+-      os.copy(pwd / "ready-to-run" / f, destDir / "ready-to-run" / f, createFolders = true)
+-    }
+   }
+ 
+   override def resources = T.sources {
+@@ -326,7 +321,10 @@ object xiangshan extends XiangShanModule with HasChisel with ScalafmtModule {
+   }
+ 
+   object test extends SbtTests with TestModule.ScalaTest {
+-    override def forkArgs = Seq("-Xmx40G", "-Xss256m")
++    override def forkArgs = Seq(
++      "-Xmx" + sys.env.getOrElse("XIANGSHAN_JAVA_HEAP", "40G"),
++      "-Xss32m", "-XX:ActiveProcessorCount=4"
++    )
+ 
+     override def ivyDeps = super.ivyDeps() ++ Agg(
+       defaultVersions("chiseltest")
+diff --git a/src/main/scala/xiangshan/backend/rob/Rob.scala b/src/main/scala/xiangshan/backend/rob/Rob.scala
+index 510285e55..260045a5c 100644
+--- a/src/main/scala/xiangshan/backend/rob/Rob.scala
++++ b/src/main/scala/xiangshan/backend/rob/Rob.scala
+@@ -1491,12 +1491,9 @@ class RobImp(override val wrapper: Rob)(implicit p: Parameters, params: BackendP
+     difftest.instrCnt := instrCnt
+     difftest.hasWFI := hasWFI
+ 
+-    if (env.EnableDifftest) {
+-      val trapCode = PriorityMux(wdata.zip(trapVec).map(x => x._2 -> x._1))
+-      val trapPC = SignExt(PriorityMux(wpc.zip(trapVec).map(x => x._2 -> x._1)), XLEN)
+-      difftest.code := trapCode
+-      difftest.pc := trapPC
+-    }
++    // Keep the exit status and PC in the basic simulation configuration.
++    difftest.code := PriorityMux(wdata.zip(trapVec).map(x => x._2 -> x._1))
++    difftest.pc := SignExt(PriorityMux(wpc.zip(trapVec).map(x => x._2 -> x._1)), XLEN)
+   }
+ 
+   //store evetn difftest information

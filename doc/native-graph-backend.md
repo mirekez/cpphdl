@@ -132,6 +132,18 @@ an integer sixth argument still selects split compilation, not memoization.
 `native_graph_word_slice` checks the combined modes with registered feedback,
 held inputs, invalid offsets and alternating settle/work calls.
 
+`cpphdl --native-graph` enables guarded delta memoization for graphs without
+host callbacks. It caches chunks and assembled next-state words together and
+uses 512-node chunks when no size is supplied. Graphs with callbacks use the
+uncached scheduler. Use `--no-memoize-deltas` for an uncached build. The
+serialized graph emitter accepts the same option after its positional arguments.
+Host writes to internal state require the invalidation described under
+[register write tracking](#register-write-tracking).
+One-thread split builds with register write tracking bound the size of register
+update functions and capture all register operands before committing updates.
+Graph-construction code that passes explicit arguments to `Graph::emit` selects
+its own scheduler options as before.
+
 Native C++ lowering also preserves dynamic indexing as word operations rather
 than enumerating an equality/mux for every possible bit offset. Single-word
 reads use native shifts; wide reads of up to 64 bits retain a `word_slice`
@@ -174,13 +186,15 @@ remain shared by both consumers.
 
 `Graph::emit(path, chunkSize, threads, hostOverlap, balanceLanes,
 memoizeChunks, memoizeNextWords)` optionally caches pure combinational chunks by all external
-input and state words they read. This requires chunking and rejects host
-effects and mutable RAM. Immutable ROM reads are supported. A chunk executes
-on first use and whenever any dependency changes; otherwise its intermediate
-results remain available. Registers, event detection, output publication and
-validation still run for each evaluation. Cache storage belongs to each model
-instance, including when instances share a worker executor. This changes host
-evaluation work, not hardware clocks or pipeline latency. The default is off.
+input and state words they read. This requires chunking and a graph without
+host callbacks. Chunks reading mutable RAM reevaluate at each evaluation by
+default. Other chunks execute on first use and when their dependencies change.
+Their intermediate results remain available between evaluations. Registers,
+event detection, output publication and validation still run for each evaluation.
+Cache storage belongs to each model
+instance, including when instances share a worker executor. Memoization reduces
+host evaluation work while preserving hardware clocks and pipeline latency.
+The direct API defaults to uncached emission.
 `cpp_graph_native_memoization` compares cached and uncached models with one and
 six lanes across clock phases, reset, ROM access and copied state.
 Chunks with at least 32 dependency words gather their masked keys into a
@@ -420,6 +434,12 @@ linker in `tools/cpphdl-graph-link.cpp` instantiates the serialized graphs,
 connects the boundaries, and gates register and memory transactions with the
 captured enables. Child memories and state remain independent per instance.
 External modules become explicit host input/output boundaries.
+
+The partition linker enables guarded delta memoization, cached next-state
+words, and register write tracking by default. Use `--no-memoize-deltas` for
+an uncached build. Mutable RAM remains externally writable, with read caches
+invalidated at evaluation time. [Register write tracking](#register-write-tracking)
+describes explicit invalidation after direct debug writes to register storage.
 
 The `.graph` extraction output is a compact serialized graph with resolved
 aliases and dead nodes removed. It avoids retaining a whole-hierarchy Clang AST.
@@ -2695,11 +2715,22 @@ for serial and host-overlap models.
 
 Write-tracked threaded models with implicit edges or explicit event logic
 (`state.clock < 0` for every update) cache register preparation in automatic
-lane-local groups. Updates sharing a register word remain together in priority
-order. Independent components are grouped by lane and trigger/reset conditions,
+lane-local groups. Grouping uses the smaller of 64 words and the compilation
+chunk size as its limit. Updates sharing a register word remain together in
+priority order, including when an overlapping set exceeds that limit.
+Independent components are grouped by lane and trigger/reset conditions,
 so always-active event histories do not force unrelated registers to prepare.
 A group consumes changes to its next values, resets and committed words.
 Named-edge models retain the earlier preparation path.
+
+Single-thread write-tracked models with implicit edges or explicit event logic
+use the same ordered grouping with up to 64 words per group, subject to the
+compilation chunk size and keeping overlapping writes together. Trigger,
+reset and next-value changes mark groups pending. After validation, the
+evaluator snapshots the pending groups before committing any writes. Commit
+publishes changed bits for the following cycle. Always-enabled updates omit
+trigger snapshots. Quiet-event history advancement retains the ordinary
+single-thread preparation path.
 
 Trigger predicates remain live checks, not payload dependencies. Each group
 remembers its last **active** trigger combination; an inactive clock phase does
@@ -2707,11 +2738,19 @@ not overwrite that key. Preparation runs when the group is active and either
 the key or its data dependencies changed. This avoids invalidating unchanged
 payloads solely because a rising-edge predicate changed at a falling edge.
 
-A group records whether preparing its inactive bank changed any words. Only
-those groups copy committed words before another preparation or inactive bank
-switch. Committed words are also dependencies, ensuring both banks converge.
-`__cpphdl_invalidate_state()` marks the bank copies stale as well as invalidating
-cached work after direct debug mutations.
+For groups that copy the whole bank, preparation records whether any words
+changed. A group copies committed words before its next preparation or bank
+switch if its banks differ. Committed words are also dependencies, ensuring both
+banks converge. `__cpphdl_invalidate_state()` marks these bank copies stale and
+invalidates cached work after direct debug mutations.
+
+Threaded groups with one unconditional writer per full word can use individual
+dirty bits when their next words are cached. The evaluator prepares words with a
+changed payload and synchronizes only words whose banks still differ. It compares
+each update against the committed bank before notifying consumers. A failed
+transaction or explicit state invalidation schedules all payloads in the affected
+groups for preparation. Groups with conditional or overlapping writes and models
+that advance quiet-event history use the group-copy path.
 
 A failed transaction publishes neither state nor deferred notifications. The
 next attempt invalidates all register preparation groups and recomputes from

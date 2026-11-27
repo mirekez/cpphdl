@@ -59,6 +59,7 @@ int main(int argc,char**argv) {
 #if EXPECT_THREADS > 1
 static_assert(cpphdl_native::Model::__cpphdl_thread_count==EXPECT_THREADS);
 #endif
+static_assert(cpphdl_native::Model::__cpphdl_delta_memoization==EXPECT_MEMOIZATION);
 int main() {
  cpphdl_native::Model m;uint64_t checksum=0;
  for(unsigned i=0;i<256;++i) {
@@ -83,11 +84,13 @@ int main() {
 }
 ''')
     outputs = []
-    for threads in (1, 2, 3, 4):
-        out = work/f'threads-{threads}'
+    for threads, memoize in ((1, True), (2, True), (3, True), (4, True), (1, False)):
+        out = work/f'threads-{threads}-memoization-{memoize}'
         run([args.cpphdl, '--native-graph', '--optimize-threads='+str(threads),
+             *([] if memoize else ['--no-memoize-deltas']),
              '--cxx', args.cxx, '--output', out, '--runner', runner, source, '--',
-             '-DEXPECT_THREADS='+str(threads), '-fsanitize=undefined', '-fno-sanitize-recover=all'])
+             '-DEXPECT_THREADS='+str(threads), '-DEXPECT_MEMOIZATION='+str(int(memoize)),
+             '-fsanitize=undefined', '-fno-sanitize-recover=all'])
         manifest = json.loads((out/'manifest.json').read_text())
         assert manifest['optimize_threads'] == threads and manifest['status'] == 'complete'
         outputs.append(run([out/'run']))
@@ -107,5 +110,5 @@ int main(int argc,char**argv) {
     out = work/'host-effect'
     run([args.cpphdl, '--native-graph', '--optimize-threads=2', '--cxx', args.cxx,
          '--output', out, host])
-    assert (out/'model.h').is_file()
+    assert '__cpphdl_delta_memoization = false' in (out/'model.h').read_text()
     print('native thread driver: options, deterministic outputs, exception recovery and caller-owned host effects PASS')
