@@ -9,7 +9,7 @@ good trap before it counts toward the comparison.
 
 ## Build and run
 
-Run the default comparison from this directory.
+Build and smoke-test the default simulators from this directory.
 
 ```sh
 ./.build_XiangShan.sh --run-tests
@@ -31,20 +31,24 @@ cmake --build ../../../build --target cpphdl --parallel 2
 | Optimized combs | `./.build_XiangShan_cpphdl-optimize-combs.sh` | `./.run_XiangShan_cpphdl-optimize-combs.sh` |
 | Native graph | `./.build_XiangShan_cpphdl-native-graph.sh` | `./.run_XiangShan_cpphdl-native-graph.sh` |
 
-Use `./.compare_XiangShan.sh` to time existing Verilator and plain C++HDL builds
-or list the desired backends, including `verilator`, as arguments. The script
-runs the backends sequentially and reports median simulator wall time and the
-ratio of Verilator time to each backend's time. `XIANGSHAN_RUNS` defaults to
-three. Each comparison keeps its raw logs, timings, and summary under
-`build/logs/compare.*`.
+Run `./.compare.sh` for a one- and four-thread comparison of Verilator and
+native graph. It builds missing configurations at `-O2` and checks that
+their checksums and simulated core cycle counts match. Use `--runs 3` to
+repeat each configuration or `--rebuild` to invoke the build scripts again.
+The summary includes the speedup against Verilator at the same thread count
+and the speedup from one to four threads for each backend. Each comparison
+saves its logs, timings, and summary under `build/logs/compare.*`. Set
+`XIANGSHAN_THREADS=4` when invoking a Verilator or native-graph build or run
+script directly.
 
-The default workload is one 4×4 multiply plus the RV64 instruction checks.
-Use `XIANGSHAN_WORKLOAD=full` to run the original eight 16×16 rounds. For an
-existing simulator build, `./.build_XiangShan_workload.sh` rebuilds both images
-without rebuilding the simulators.
+The comparison defaults to the full workload of eight 16×16 rounds plus the
+RV64 instruction checks. Set `XIANGSHAN_WORKLOAD=short` for one 4×4 round, the
+default for the individual run scripts. For an existing simulator build,
+`./.build_XiangShan_workload.sh` rebuilds both images without rebuilding the
+simulators.
 
 ```sh
-XIANGSHAN_RUNS=1 ./.compare_XiangShan.sh verilator native-graph
+./.compare.sh
 ```
 
 The RV64 workload and every simulator backend compile with `-O2`. Verilator
@@ -79,9 +83,9 @@ UART, and trap interfaces.
 - `CXX` selects the host compiler for both Verilator and C++HDL.
 - `CPPHDL_OPTIMIZE_THREADS` selects execution threads for the optimized
   backends. The default is one.
-- The native graph uses delta memoization. Set
-  `XIANGSHAN_NATIVE_MEMOIZE_DELTAS=0` when building it for an uncached
-  comparison.
+- The native graph uses delta memoization and invalidates its internal RAM
+  read caches on writes. The host harness accesses the graph through ports.
+  Set `XIANGSHAN_NATIVE_MEMOIZE_DELTAS=0` when building an uncached comparison.
 - `XIANGSHAN_TIMEOUT` and `XIANGSHAN_MAX_CYCLES` default to `7200s` and
   `100000000`. They apply to every backend.
 

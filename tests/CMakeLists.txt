@@ -549,6 +549,16 @@ if(Python3_Interpreter_FOUND)
             --cpphdl "$<TARGET_FILE:${CPPHDL_TEST_TARGET}>" --hdlcpp "$<TARGET_FILE:hdlcpp>"
             --cxx "${CPPHDL_TEST_CXX}" --work "${CMAKE_CURRENT_BINARY_DIR}/wide-select-graph")
         set_tests_properties(hdlcpp_wide_select_graph PROPERTIES TIMEOUT 300)
+        add_test(NAME hdlcpp_wide_concat_slice COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/hdlcpp/WideConcatSliceChecks.py"
+            --hdlcpp "$<TARGET_FILE:hdlcpp>" --cxx "${CPPHDL_TEST_CXX}"
+            --work "${CMAKE_CURRENT_BINARY_DIR}/wide-concat-slice")
+        set_tests_properties(hdlcpp_wide_concat_slice PROPERTIES TIMEOUT 120 LABELS "hdlcpp")
+        add_test(NAME hdlcpp_concat_predicate COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/hdlcpp/ConcatPredicateChecks.py"
+            --hdlcpp "$<TARGET_FILE:hdlcpp>" --cxx "${CPPHDL_TEST_CXX}"
+            --work "${CMAKE_CURRENT_BINARY_DIR}/concat-predicate")
+        set_tests_properties(hdlcpp_concat_predicate PROPERTIES TIMEOUT 120 LABELS "hdlcpp")
         add_test(NAME hdlcpp_byte_string_graph COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/hdlcpp/ByteStringChecks.py"
             --cpphdl "$<TARGET_FILE:${CPPHDL_TEST_TARGET}>" --hdlcpp "$<TARGET_FILE:hdlcpp>"
@@ -764,6 +774,11 @@ if(Python3_Interpreter_FOUND)
             --work "${CMAKE_CURRENT_BINARY_DIR}/hierarchy-imports")
         set_tests_properties(interface_hierarchy_imports_verilator PROPERTIES TIMEOUT 240)
         if(CPPHDL_BUILD_HDLCPP)
+            add_test(NAME hdlcpp_wide_concat_slice_verilator COMMAND "${Python3_EXECUTABLE}" -B
+                "${CMAKE_CURRENT_SOURCE_DIR}/hdlcpp/WideConcatSliceChecks.py"
+                --verilator "${CPPHDL_NETLIST_VERILATOR}" --cxx "${CPPHDL_TEST_CXX}"
+                --work "${CMAKE_CURRENT_BINARY_DIR}/wide-concat-slice")
+            set_tests_properties(hdlcpp_wide_concat_slice_verilator PROPERTIES TIMEOUT 120 LABELS "hdlcpp")
             add_test(NAME cpp_graph_zero_repeat_verilator COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/graph/ZeroConcatChecks.py"
                 --cpphdl "$<TARGET_FILE:${CPPHDL_TEST_TARGET}>" --hdlcpp "$<TARGET_FILE:hdlcpp>"

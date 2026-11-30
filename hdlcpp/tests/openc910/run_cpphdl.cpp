@@ -19,7 +19,7 @@ int main(int argc, char** argv) {
     const bool trace = std::getenv("OPENC910_TRACE") != nullptr;
     FILE* trace_file = trace ? std::fopen("retire.log", "w") : nullptr;
     if (trace && !trace_file) return 2;
-    uint64_t cycles = 0, commits = 0;
+    uint64_t cycles = 0, commits = 0, watchdog_commits = 0;
     bool reset_n = true, jreset_n = true, jclk = false, finished = false, pass = false;
     Observation previous{};
     model_inputs(reset_n, jreset_n, jclk);
@@ -47,6 +47,14 @@ int main(int argc, char** argv) {
         // The upstream third failure term repeats the success signature.
         const bool fail = previous.wb[0] == 0x2382348720ull || previous.wb[1] == 0x2382348720ull;
         finished = pass || fail;
+        // smart_run checks for retirement in each 50,000-cycle window.
+        if (!finished && cycles % 50000 == 0) {
+            if (commits == watchdog_commits) {
+                std::fprintf(stderr, "No instructions retired in the last 50000 cycles\n");
+                break;
+            }
+            watchdog_commits = commits;
+        }
         if (!finished && previous.awlen == 0 && previous.address == 0x01fffff0 &&
             previous.wvalid && state.clock_enable) {
             for (unsigned word = 0; word < 4; ++word)

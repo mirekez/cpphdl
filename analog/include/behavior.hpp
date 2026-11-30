@@ -412,6 +412,8 @@ public:
     std::shared_ptr<linear_solver> linear = std::make_shared<dense_solver>();
     std::shared_ptr<nonlinear_solver> nonlinear = std::make_shared<damped_newton>();
     std::shared_ptr<integration> integrator = std::make_shared<bdf2>();
+    // Streaming observers can consume accepted steps without retaining every internal node.
+    bool retain_trajectory = true;
 
     std::vector<point> run(network& net, double stop, step_control& steps,
                             std::vector<double> initial = {}) override {
@@ -471,7 +473,8 @@ public:
                 net.accept();
                 older = std::move(q);
                 q = std::move(eq.charge);
-                result.push_back({next_time, std::move(x)});
+                if (retain_trajectory) result.push_back({next_time, std::move(x)});
+                else result.back() = {next_time, std::move(x)};
                 restart = next_time == boundary;
                 steps.accepted(next_time, dt);
                 previous_step = dt;

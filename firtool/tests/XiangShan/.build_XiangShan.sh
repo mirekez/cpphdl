@@ -172,7 +172,7 @@ for mode in "${backends[@]}"; do
       verilator_dir="$optimized_root/verilator"
       mkdir -p "$verilator_dir"
       printf '\n==> Build the upstream XiangShan Verilator emulator with -O2\n'
-      "${xs_make[@]}" emu EMU="$verilator_dir/emu" EMU_DIR="$verilator_dir/obj" \
+      "${xs_make[@]}" emu EMU="$verilator_dir/emu" EMU_DIR="$verilator_dir/obj" EMU_THREADS="$sim_threads" \
         EMU_OPTIMIZE=-O2 OPT_FAST=-O2 OPT_SLOW=-O2 OPT_GLOBAL=-O2 CXX="${CXX:-c++}" \
         2>&1 | tee "$build_root/verilator-build.log"
       ;;
@@ -187,12 +187,12 @@ for mode in "${backends[@]}"; do
   esac
   [[ -x $(simulator_path "$mode") ]] || die "missing simulator for $mode"
 done
-flock -u "$build_lock"
 
 if ((run_tests)); then
-  if (("${#backends[@]}" > 1)); then
-    "$test_root/.compare_XiangShan.sh" "${backends[@]}"
-  else
-    "$test_root/.run_XiangShan.sh" "${backends[0]}"
-  fi
+  flock -s "$build_lock"
+  exec {workload_lock}<>"$build_root/workload/build.lock"
+  flock -s "$workload_lock"
+  for mode in "${backends[@]}"; do
+    "$test_root/.run_XiangShan.sh" "$mode"
+  done
 fi

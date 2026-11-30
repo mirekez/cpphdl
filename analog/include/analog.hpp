@@ -86,6 +86,7 @@ struct element {
     std::string file{};
     unsigned line = 0;
     std::size_t component = no_component;
+    std::string name{};
 };
 
 enum class component_state { declared, assigning, ready, failed };

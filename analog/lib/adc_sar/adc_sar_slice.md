@@ -261,20 +261,23 @@ ctest --test-dir build/adc-sar-lib --output-on-failure -j2 \
   --output-junit results/ctest.xml
 ```
 
-For a fresh campaign directory, complete CSV/JUnit report, spectral metrics,
-all-node comparison, and source/binary/evidence hashes, run:
+The standalone Bash checks in the checklist run with ngspice and write fresh
+evidence and a TSV per metric. To measure acquisition at one operating point,
+run the following command. [ADC SAR checklist](checklist.md)
 
 ```sh
-python3 analog/lib/adc_sar/tests/run.py --jobs 2
+bash analog/lib/adc_sar/tests/measure_acquisition.sh --point SS-1
 ```
 
-The runner writes `latest.json` in the selected build directory; the current
-receipt uses `build/adc-sar-characterization/latest.json`. A campaign
-fails if sources or any of its three native binaries change during execution. The library is also
-registered in the normal `analog/CMakeLists.txt` build.
+The library is also registered in the normal `analog/CMakeLists.txt` build.
 
-Tests use the native Analog++ solver. An optional Eigen sparse backend is used
-when available; it is not a different circuit model. The legacy electrical testbench
+The Bash tests source their stimuli from [`experiments/`](experiments/).
+The ADC exporter starts `case.cir` with the circuit topology. The selected
+experiment appends the time-dependent sources and SAR timing. The test adds
+its measurement commands before running ngspice.
+
+The CTest regressions use the native Analog++ solver with the Eigen sparse
+solver when available. The legacy electrical testbench
 commits finite-impedance control sources through clocked bench registers; the new
 characterization fixture uses finite-slew PWL controls;
 conversion decisions come from the actual core-interface voltage. It retains
@@ -391,8 +394,6 @@ All 97 legacy top-level CSV outputs are byte-identical to the prior deterministi
 campaign; local edge refinement remains opt-in.
 
 ```sh
-python3 analog/lib/adc_sar/tests/run.py \
-  --build build/adc-sar-characterization --jobs 6
 cmake --build build/analog-rc --target check-analog-transient -j 3
 ```
 
@@ -1232,12 +1233,6 @@ regressions and all four new noise suites (`noise_model`, `noise_rc`,
 explicitly omitted; its prior 22-suite receipt above remains separate. No old
 transition result is promoted to a new-source pass. All 97 ordinary CSVs, including per-bit decisions, are byte-for-byte identical
 to that prior campaign; `deterministic_csv_comparison.json` records the hashes.
-
-```sh
-python3 analog/lib/adc_sar/tests/run.py \
-  --build build/adc-sar-noise --jobs 2 --exclude-transitions
-# Omit --exclude-transitions to run all 26 registered suites.
-```
 
 An initial [320-observation diagnostic](../../../build/adc-sar-noise/campaign-ft1v78ce/results.md)
 estimated 51.736151 uV RMS, with a 43.091277-62.665911 uV 95% interval.

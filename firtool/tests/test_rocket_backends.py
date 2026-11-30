@@ -53,10 +53,13 @@ class Backends(unittest.TestCase):
                         (mode / 'generated/TestHarness_optimized_combs.cpp').write_text('// fixture\n')
                     env = {k: v for k, v in os.environ.items() if not k.startswith('CPPHDL_')}
                     env['CPPHDL_CONFIG'] = 'OtherConfig'
+                    timing = mode / 'seconds'
+                    env['CPPHDL_TIMING_FILE'] = str(timing)
                     result = subprocess.run(['bash', str(base / 'run.sh'), backend, str(elf)],
                                             env=env, text=True, capture_output=True, timeout=10)
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                     self.assertTrue((mode / 'rocket64-mmul.log').is_file())
+                    self.assertRegex(timing.read_text(), r'^\d+\.\d+\n$')
 
     def test_dispatch(self):
         with tempfile.TemporaryDirectory() as tmp:

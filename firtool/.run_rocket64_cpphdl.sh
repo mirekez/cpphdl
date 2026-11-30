@@ -58,7 +58,11 @@ max_cycles=${CPPHDL_MAX_CYCLES:-100000000}
 echo "Running $backend C++HDL Rocket matrix test"
 echo "Wall timeout: $wall_timeout; simulation cycle limit: $max_cycles"
 set +e
-timeout "$wall_timeout" env \
+timer=()
+if [[ -n ${CPPHDL_TIMING_FILE:-} ]]; then
+  timer=(env LC_ALL=C /usr/bin/time -f '%e' -o "$CPPHDL_TIMING_FILE")
+fi
+"${timer[@]}" timeout "$wall_timeout" env \
   CPPHDL_MAX_CYCLES="$max_cycles" \
   CPPHDL_PROGRESS_CYCLES="${CPPHDL_PROGRESS_CYCLES:-0}" \
   "$sim" "$elf" </dev/null 2>&1 | tee "$log"

@@ -4,10 +4,10 @@ set -euo pipefail
 
 PRODUCT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CHIPYARD_ROOT="$PRODUCT_ROOT/chipyard"
-SIM="$CHIPYARD_ROOT/sims/verilator/simulator-chipyard.harness-RocketConfig"
-ELF="$CHIPYARD_ROOT/tests/build/rocket64-mmul.riscv"
+SIM="${RV64_SIMULATOR:-$CHIPYARD_ROOT/sims/verilator/simulator-chipyard.harness-RocketConfig}"
+ELF="${1:-$CHIPYARD_ROOT/tests/build/rocket64-mmul.riscv}"
 OUTPUT_DIR="$CHIPYARD_ROOT/sims/verilator/output/chipyard.harness.TestHarness.RocketConfig"
-LOG="$OUTPUT_DIR/rocket64-mmul.log"
+LOG="${RV64_TEST_LOG:-$OUTPUT_DIR/rocket64-mmul.log}"
 
 if [ ! -x "$SIM" ]; then
   echo "error: missing Rocket simulator: $SIM" >&2
@@ -25,7 +25,7 @@ source "$PRODUCT_ROOT/.build_chipyard.sh"
 require_clean_enough_checkout
 source_chipyard_env
 
-mkdir -p "$OUTPUT_DIR"
+mkdir -p "$OUTPUT_DIR" "$(dirname "$LOG")"
 export ROOT HOST_BUILD_SYSROOT RISCV
 export -f run_host_simulator
 
@@ -37,7 +37,11 @@ printf 'Wall timeout: %s; simulation cycle limit: %s\n' \
   "$wall_timeout" "$max_cycles"
 
 set +e
-timeout "$wall_timeout" bash -c 'run_host_simulator "$@"' _ \
+timer=()
+if [[ -n ${RV64_TIMING_FILE:-} ]]; then
+  timer=(env LC_ALL=C /usr/bin/time -f '%e' -o "$RV64_TIMING_FILE")
+fi
+"${timer[@]}" timeout "$wall_timeout" bash -c 'run_host_simulator "$@"' _ \
   "$SIM" \
   +permissive \
   +max-cycles="$max_cycles" \

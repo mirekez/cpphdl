@@ -11,7 +11,72 @@ import subprocess
 import sys
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from noise_calibration import fit_transition_noise,calibrate
-from transitions import ElectricalADC,LOW,HIGH
+LOW, HIGH, REFERENCE, BITS = .85, 2.05, 3.3, 8
+LSB = REFERENCE / (1 << BITS)
+TOLERANCE = LSB / 64
+FIELDS = 'sample,input_V,reference_V,acquisition_V,hold_pp_V,absolute_hold_V,code,ideal,code_error,decisions,invalid_decisions,margin_s,pass'.split(',')
+
+
+class ElectricalADC:
+    """One persistent native circuit for all commands in this context."""
+    def __init__(self, bench, work, refined=False):
+        work.mkdir(parents=True, exist_ok=True)
+        self.log = (work/'server.log').open('w')
+        self.file = (work/'queries.csv').open('w', newline='')
+        self.writer = csv.DictWriter(self.file, ['phase','direction','transition','requested_V',*FIELDS])
+        self.writer.writeheader()
+        command = 'transition_server_refined' if refined else 'transition_server'
+        self.process = subprocess.Popen([str(bench),command,str(work)], stdin=subprocess.PIPE,
+                                        stdout=subprocess.PIPE,stderr=self.log,text=True,bufsize=1)
+        if self.process.stdout.readline().strip().split(',') != FIELDS:
+            self.close(abort=True)
+            raise RuntimeError('invalid ADC server protocol')
+        self.count = 0
+        self.history = []
+
+    def query(self, value, phase, direction, transition):
+        if not math.isfinite(value) or not LOW <= value <= HIGH:
+            raise ValueError('transition query outside declared operating range')
+        self.process.stdin.write(format(value,'.17g')+'\n'); self.process.stdin.flush()
+        line = self.process.stdout.readline()
+        if not line:
+            raise RuntimeError('electrical ADC stopped; inspect server.log')
+        values = [float(x) for x in line.strip().split(',')]
+        if len(values) != len(FIELDS) or any(not math.isfinite(x) for x in values):
+            raise RuntimeError('invalid ADC response')
+        row = dict(zip(FIELDS,values))
+        row.update(phase=phase,direction=direction,transition=transition,requested_V=value)
+        self.writer.writerow(row); self.file.flush()
+        if row['sample'] != self.count:
+            raise RuntimeError('slice was restarted or conversion sequence was lost')
+        self.count += 1
+        self.history.append(row)
+        if abs(row['input_V']-value) > TOLERANCE/100:
+            raise RuntimeError('commanded input did not reach the capture aperture')
+        if row['decisions'] != BITS or row['invalid_decisions'] or not row['pass']:
+            raise RuntimeError(f'unqualified electrical conversion at {value:.12g} V: {row}')
+        if row['code'] != int(row['code']) or not 0 <= row['code'] < 1 << BITS:
+            raise RuntimeError('invalid ADC output code')
+        return row
+
+    def close(self, abort=False):
+        if getattr(self,'process',None):
+            if abort and self.process.poll() is None:
+                self.process.terminate()
+            elif self.process.stdin and not self.process.stdin.closed:
+                self.process.stdin.close()
+            try:
+                trailer = self.process.stdout.read()
+                status = self.process.wait(timeout=30)
+            except BaseException:
+                self.process.kill(); self.process.wait(); raise
+            finally:
+                self.log.close(); self.file.close()
+            if not abort and (status or not trailer.startswith('PASS transition_server')):
+                raise RuntimeError(f'ADC server did not finish cleanly ({status}): {trailer}')
+            self.process = None
+
+
 
 
 def read_csv(path):

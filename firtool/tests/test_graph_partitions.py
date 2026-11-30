@@ -114,14 +114,25 @@ for value in ('', '2', 'true', '-1'):
     assert 'CPPHDL_BALANCE_LANES must be 0 or 1' in result.stderr
     assert not rejected_output.exists()
 print('partitioned graph: invalid lane-balancing settings rejected PASS')
+rejected_output = work / 'invalid-memory-ownership.h'
+result = subprocess.run([str(linker), str(partitions / 'link.plan'), str(rejected_output),
+                         '--owned-memories', '--no-memoize-deltas'],
+                        env=env, text=True, capture_output=True, timeout=30)
+assert result.returncode != 0
+assert '--owned-memories requires delta memoization' in result.stderr
+assert not rejected_output.exists()
 print(run([linker, partitions / 'link.plan', work / 'model.h', '2']))
 default_model = (work / 'model.h').read_text()
 assert '__cpphdl_delta_memoization = true' in default_model
 assert '__cpphdl_write_tracking = true' in default_model
 assert '__cpphdl_owned_memories = false' in default_model
 assert '__cpphdl_cached_next_words = 0;' not in default_model
+assert 'struct __cpphdl_Dirty' in default_model
 if args.threads > 1:
     assert '__cpphdl_thread_count = ' + str(args.threads) in default_model
+    assert 'alignas(64) std::array<__cpphdl_Dirty,' in default_model
+else:
+    assert 'alignas(64) std::array<__cpphdl_Dirty,' not in default_model
 (work / 'check.cpp').write_text('''#include "Parent.cpp"
 #include "Leaf.cpp"
 #include "model.h"
@@ -142,13 +153,18 @@ int main() {
  std::puts("partitioned graph: enables, reset arguments, ROMs and independent RAMs PASS (2048 cycles)");
 }
 ''')
-for options in ([], ['--no-memoize-deltas']):
+for options in ([], ['--no-memoize-deltas'], ['--owned-memories', '--memoize-deltas']):
     if options:
         print(run([linker, partitions / 'link.plan', work / 'model.h', '2', *options]))
-        uncached_model = (work / 'model.h').read_text()
-        assert '__cpphdl_delta_memoization = false' in uncached_model
-        assert '__cpphdl_write_tracking = false' in uncached_model
-        assert '__cpphdl_cached_next_words = 0;' in uncached_model
+        header = (work / 'model.h').read_text()
+        if '--owned-memories' in options:
+            assert '__cpphdl_owned_memories = true' in header
+            assert '__cpphdl_delta_memoization = true' in header
+        else:
+            assert '__cpphdl_owned_memories = false' in header
+            assert '__cpphdl_delta_memoization = false' in header
+            assert '__cpphdl_write_tracking = false' in header
+            assert '__cpphdl_cached_next_words = 0;' in header
     print(run([args.cxx, '-std=c++23', '-O2', '-DPARTITION_REFERENCE_TEST',
                '-I' + str(root.parent / 'include'), '-I' + str(source),
                '-I' + str(work), work / 'check.cpp', '-o', work / 'check']))

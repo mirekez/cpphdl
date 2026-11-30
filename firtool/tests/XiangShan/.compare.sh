@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/.XiangShan-common.sh"
+source "$firtool_root/.compare-common.sh"
+
+comparison_root="$build_root/logs"
+comparison_default_runs=${XIANGSHAN_RUNS:-1}
+comparison_check_cycles=1
+export XIANGSHAN_WORKLOAD=${XIANGSHAN_WORKLOAD:-full}
+
+comparison_setup() {
+  select_workload "$XIANGSHAN_WORKLOAD"
+  comparison_title="XiangShan RV64 matrix workload ($workload_dimensions)"
+  comparison_signature="$expected"
+  if [[ ! -s "$image" ]]; then
+    "$test_root/.build_XiangShan_workload.sh"
+  fi
+}
+
+comparison_has_build() (
+  export XIANGSHAN_THREADS=$2
+  source "$test_root/.XiangShan-common.sh"
+  [[ -x $(simulator_path "$1") ]] || exit 1
+  if [[ $1 == verilator ]]; then
+    grep -Eq "::threads\(\) const[[:space:]]*\{[[:space:]]*return ${sim_threads};" \
+      "$optimized_root/verilator/obj/VSimTop.cpp"
+  else
+    model="$(backend_directory native-graph)/partitions/model.h"
+    [[ -s "$model" ]] || exit 1
+    actual=$(sed -n 's/.*__cpphdl_thread_count = \([0-9]*\);/\1/p' "$model")
+    [[ ${actual:-1} == "$sim_threads" ]]
+  fi
+)
+
+comparison_build() {
+  local script=.build_XiangShan_verilator.sh
+  if [[ $1 == native-graph ]]; then script=.build_XiangShan_cpphdl-native-graph.sh; fi
+  XIANGSHAN_THREADS="$2" "$test_root/$script" || return
+  comparison_has_build "$1" "$2" || {
+    echo "error: XiangShan $1 did not emit a $2-thread simulator" >&2
+    return 1
+  }
+}
+
+comparison_lock_builds() {
+  exec {build_lock}<>"$build_root/build.lock"
+  flock -s "$build_lock"
+  exec {workload_lock}<>"$build_root/workload/build.lock"
+  flock -s "$workload_lock"
+}
+
+comparison_run() {
+  local script=.run_XiangShan_verilator.sh
+  if [[ $1 == native-graph ]]; then script=.run_XiangShan_cpphdl-native-graph.sh; fi
+  XIANGSHAN_THREADS="$2" XIANGSHAN_TEST_LOG="$3" XIANGSHAN_TIMING_FILE="$4" \
+    "$test_root/$script" "$image"
+}
+
+compare_backends "$@"

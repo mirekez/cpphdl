@@ -73,9 +73,10 @@ def mim(pdk,geometry,temp,corner='cap_typ'):
     return (w*l*values['cj']+2*(w+l)*values['cjsw'])*(1+values['tc1']*delta+values['tc2']*delta*delta)
 
 
-def lower(text,pdk,work,temp=27,corner='mos_tt',observations=None):
+def lower(text,pdk,work,temp=27,corner='mos_tt',observations=None,res_corner='res_typ',cap_corner='cap_typ'):
     work.mkdir(parents=True,exist_ok=True);rows=[f'TEMP {temp:.17g}'];hashes={};bundles={};counts={}
     directory=pdk/'ihp-sg13g2/libs.tech/ngspice/models'
+    mos_cards={}
     hashes.update({str(p):digest(p) for p in (directory/'cornerCAP.lib',directory/'capacitors_mod.lib')})
     for name,node in (observations or {}).items():rows.append(f'OBS {name} {node}')
     for line in statements(text):
@@ -97,15 +98,18 @@ def lower(text,pdk,work,temp=27,corner='mos_tt',observations=None):
         nodes=f[1:model_index];model=f[model_index];g=parameters.assignments(' '.join(f[model_index+1:]),{})
         if model=='cap_cmim':
             if len(nodes)!=2 or not set(g)<={'w','l','ic'}:raise ValueError('unsupported MIM')
-            value=mim(pdk,g,temp);rows.extend([f'R {name}_access {nodes[0]} {name}_plate .055',f'C {name}_storage {name}_plate {nodes[1]} {value:.17g}']);counts['mim']=counts.get('mim',0)+1;continue
+            value=mim(pdk,g,temp,cap_corner);rows.extend([f'R {name}_access {nodes[0]} {name}_plate .055',f'C {name}_storage {name}_plate {nodes[1]} {value:.17g}']);counts['mim']=counts.get('mim',0)+1;continue
         if model=='rppd':
             if len(nodes)!=3 or not set(g)<={'w','l','a','p','rz'}:raise ValueError('unsupported physical resistor')
-            bundle=rppd(pdk,g);nodes=[nodes[0],nodes[2],nodes[1],name+'_thermal']
+            bundle=rppd(pdk,g,res_corner);nodes=[nodes[0],nodes[2],nodes[1],name+'_thermal']
         else:
             if len(nodes)!=4 or not set(g)<={'w','l','ng','as','ad','ps','pd'}:raise ValueError('unsupported MOS geometry')
             family,polarity=model.split('_')[1:];ng=int(g.get('ng',1))
             if ng!=g.get('ng',1) or ng<1:raise ValueError('nonintegral MOS finger count')
-            bundle=parameters.psp(pdk,corner,polarity[0],float(f"{g['w']:.12g}"),float(f"{g['l']:.12g}"),family,ng)
+            geometry=(polarity[0],float(f"{g['w']:.12g}"),float(f"{g['l']:.12g}"),family,ng)
+            if geometry not in mos_cards:mos_cards[geometry]=parameters.psp(pdk,corner,*geometry)
+            base=mos_cards[geometry]
+            bundle=dict(base,instance=base['instance'].copy())
             junction={k:g[k] for k in ('as','ad','ps','pd') if k in g}
             if junction:
                 if set(junction)!={'as','ad','ps','pd'} or junction['as']<=0:raise ValueError('incomplete/zero extracted source junction; restore from GDS first')
@@ -117,5 +121,5 @@ def lower(text,pdk,work,temp=27,corner='mos_tt',observations=None):
         rows.append('M '+name+' '+' '.join(nodes)+' '+json.dumps(str(bundles[key].resolve())))
         counts[model]=counts.get(model,0)+1
     (work/'circuit.txt').write_text('\n'.join(rows)+'\n')
-    receipt=dict(corner=corner,temperature_C=temp,counts=counts,input_netlist_sha256=hashlib.sha256(text.encode()).hexdigest(),process_sha256=hashes,source_sha256={str(Path(__file__).resolve()):digest(__file__),str(Path(parameters.__file__)):digest(parameters.__file__)})
+    receipt=dict(res_corner=res_corner,cap_corner=cap_corner,corner=corner,temperature_C=temp,counts=counts,input_netlist_sha256=hashlib.sha256(text.encode()).hexdigest(),process_sha256=hashes,source_sha256={str(Path(__file__).resolve()):digest(__file__),str(Path(parameters.__file__)):digest(parameters.__file__)})
     (work/'lowering.json').write_text(json.dumps(receipt,indent=2)+'\n');return receipt

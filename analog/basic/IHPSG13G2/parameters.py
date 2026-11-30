@@ -65,13 +65,14 @@ def assignments(text, scope):
     return result
 
 
-def psp(pdk, corner='mos_tt', polarity='n', width=1e-6, length=.13e-6, voltage='lv'):
-    if corner not in ('mos_tt', 'mos_ss', 'mos_ff') or polarity not in ('n', 'p'):
-        raise ValueError('only deterministic TT/SS/FF low-voltage MOS cards are supported')
+def psp(pdk, corner='mos_tt', polarity='n', width=1e-6, length=.13e-6, voltage='lv', ng=1):
+    if corner not in ('mos_tt', 'mos_ss', 'mos_sf', 'mos_ff', 'mos_fs') or polarity not in ('n', 'p'):
+        raise ValueError('unsupported deterministic MOS corner or polarity')
+    if type(ng) is not int or ng < 1: raise ValueError('invalid MOS finger count')
     if voltage not in ('lv', 'hv'): raise ValueError('unsupported voltage family')
     minimum_width = .15e-6 if voltage == 'lv' else .30e-6
     minimum_length = .13e-6 if voltage == 'lv' else (.45e-6 if polarity == 'n' else .40e-6)
-    if not minimum_width <= width <= 10e-6 or not minimum_length <= length <= 10e-6:
+    if not minimum_width <= width/ng <= 10e-6 or not minimum_length <= length <= 10e-6:
         raise ValueError('geometry outside the documented model range')
     directory = Path(pdk).resolve() / 'ihp-sg13g2/libs.tech/ngspice/models'
     library = directory / f'cornerMOS{voltage}.lib'
@@ -88,7 +89,7 @@ def psp(pdk, corner='mos_tt', polarity='n', width=1e-6, length=.13e-6, voltage='
     if {key: value for key, value in defaults.items() if key not in ('w', 'l')} != expected:
         raise ValueError('PDK wrapper defaults changed; review supported schematic lowering')
     scope.update(defaults)
-    scope.update(w=width, l=length)
+    scope.update(w=width, l=length, ng=ng)
     # Include the global parameter declarations used by the selected wrapper.
     for line in lines(wrapper):
         if line.lower().startswith('.subckt '): break
@@ -120,9 +121,18 @@ def psp(pdk, corner='mos_tt', polarity='n', width=1e-6, length=.13e-6, voltage='
     # Assert the expected level rather than forwarding an unknown device field.
     if model.pop('level') != 103.60 or module.lower() != 'psp103va':
         raise ValueError('unsupported compact-model revision')
-    # Match the wrapper's default ng=1, m=1, rfmode=0, schematic geometry.
-    instance = dict(w=width, l=length, nf=1, mult=1, **{'as': width*.34e-6},
-                    ad=width*.34e-6, ps=2*(width+.34e-6), pd=2*(width+.34e-6),
+    # Odd fingers share symmetric diffusion. Even fingers have two outer sources.
+    w, z1, z2 = max(width/ng, defaults['wmin']), defaults['z1'], defaults['z2']
+    if ng % 2:
+        shared = (ng-1)//2
+        source_area = drain_area = w*(z1+shared*z2)
+        source_perimeter = drain_perimeter = 2*(w*(shared+1)+z1+shared*z2)
+    else:
+        shared = (ng-2)//2
+        source_area, drain_area = w*(2*z1+shared*z2), w*z2*ng/2
+        source_perimeter, drain_perimeter = 2*(w*(2+shared)+2*z1+shared*z2), (w+z2)*ng
+    instance = dict(w=width, l=length, nf=ng, mult=1, **{'as': source_area},
+                    ad=drain_area, ps=source_perimeter, pd=drain_perimeter,
                     dta=0, ngcon=2, delvto=0, factuo=1)
     binary = directory.parent / 'osdi/psp103.osdi'
     hashes = {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in (library, wrapper, card, binary)}

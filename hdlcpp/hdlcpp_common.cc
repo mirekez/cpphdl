@@ -3820,67 +3820,31 @@ static std::string postProcessCppLineImpl(std::string line)
             auto left = trim(expr.substr(qpos + 1, cpos - qpos - 1));
             auto right = trim(expr.substr(cpos + 1));
             auto target = "cpphdl::value_type_for_ref_t<decltype(" + lhsTrim + ")>";
-            auto leadingTemplateCallType = [](const std::string& value) -> std::string {
-                auto v = trim(value);
-                for (const auto& prefix : {std::string("cpphdl::sv_cast<"), std::string("sv_cast<")}) {
+            auto branchConstructorType = [](const std::string& value) -> std::string {
+                auto v = stripBalancedOuterParens(value);
+                for (std::string_view prefix : {"cpphdl::sv_cast<", "sv_cast<", "logic<", "u<", "array<"}) {
                     if (v.rfind(prefix, 0) != 0) {
                         continue;
                     }
                     auto close = matchingTemplateCloseLocal(v, prefix.size() - 1);
-                    if (close != std::string::npos) {
-                        auto next = close + 1;
-                        while (next < v.size() && std::isspace(static_cast<unsigned char>(v[next]))) {
-                            ++next;
-                        }
-                        if (next < v.size() && v[next] == '(') {
+                    if (close == std::string::npos) {
+                        return {};
+                    }
+                    auto open = v.find_first_not_of(" \t\r\n", close + 1);
+                    // A constructor can supply the branch type only if it
+                    // encloses the whole value. A nested mux starts with its
+                    // predicate, which can have a different width.
+                    if (matchingParenClose(v, open) == v.size() - 1) {
+                        if (prefix == "cpphdl::sv_cast<" || prefix == "sv_cast<") {
                             return trim(v.substr(prefix.size(), close - prefix.size()));
                         }
+                        return v.substr(0, close + 1);
                     }
-                }
-                auto findTypeStart = [&](const std::string& prefix) -> size_t {
-                    for (size_t pos = 0; (pos = v.find(prefix, pos)) != std::string::npos; ++pos) {
-                        auto topLevelCtor = true;
-                        for (size_t i = 0; i < pos; ++i) {
-                            if (!std::isspace(static_cast<unsigned char>(v[i])) && v[i] != '(') {
-                                topLevelCtor = false;
-                                break;
-                            }
-                        }
-                        if (topLevelCtor && (pos == 0 || (!std::isalnum(static_cast<unsigned char>(v[pos - 1])) && v[pos - 1] != '_' && v[pos - 1] != ':'))) {
-                            return pos;
-                        }
-                    }
-                    return std::string::npos;
-                };
-                auto start = std::min({findTypeStart("logic<"), findTypeStart("u<"), findTypeStart("array<")});
-                if (start == std::string::npos) {
                     return {};
-                }
-                v = v.substr(start);
-                auto open = v.find('<');
-                int depth = 0;
-                for (size_t i = open; i < v.size(); ++i) {
-                    if (v[i] == '<' && i + 1 < v.size() && v[i + 1] == '<') {
-                        ++i;
-                    }
-                    else if (v[i] == '>' && i + 1 < v.size() && v[i + 1] == '>') {
-                        ++i;
-                    }
-                    else if (v[i] == '<') {
-                        ++depth;
-                    }
-                    else if (v[i] == '>') {
-                        --depth;
-                        if (depth == 0) {
-                            auto type = v.substr(0, i + 1);
-                            auto rest = trim(v.substr(i + 1));
-                            return !rest.empty() && rest.front() == '(' ? type : std::string();
-                        }
-                    }
                 }
                 return {};
             };
-            if (auto explicitType = leadingTemplateCallType(left); !explicitType.empty()) {
+            if (auto explicitType = branchConstructorType(left); !explicitType.empty()) {
                 target = explicitType;
             }
             auto bitsPos = lhsTrim.rfind(".bits(");

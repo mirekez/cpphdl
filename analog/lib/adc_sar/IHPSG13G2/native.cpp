@@ -1,83 +1,5 @@
 // Native Analog++ process simulation; its own electrical comparator drives SAR decisions.
-#include <basic/IHPSG13G2/mos.hpp>
-#include <behavior_devices.hpp>
-#include <sparse.hpp>
-#include <singleton_linear.hpp>
-#include <fstream>
-#include <iostream>
-namespace b=analog::behavior;
-class host_driver : public b::device {
-    std::size_t y_, high_, low_;
-public:
-    analog::electrical Y, HIGH, LOW;
-    double resistance = 50, before = 1, after = 1, edge = 50e-12;
-    double changed = -1;
-    b::capabilities features() const override { return {.breakpoints=true}; }
-    void bind(b::binding& binding) override {
-        y_=binding.node(Y); high_=binding.node(HIGH); low_=binding.node(LOW);
-        if (!(resistance > 0)) throw std::runtime_error("invalid driver resistance");
-    }
-    double value(double time) const {
-        if (changed < 0 || time >= changed+edge) return after;
-        if (time <= changed) return before;
-        return before+(after-before)*(time-changed)/edge;
-    }
-    void set(double time, double value) {
-        if (!std::isfinite(time) || time < 0 || (value != 0 && value != 1))
-            throw std::runtime_error("invalid digital driver update");
-        // A repeated digital value does not create an electrical edge. In
-        // particular it must not insert a femtosecond timestep during hold.
-        if (value == after) return;
-        before=this->value(time); after=value; changed=time;
-    }
-    double next_breakpoint(double time) const override {
-        return changed >= 0 && time < changed+edge ? changed+edge : std::numeric_limits<double>::infinity();
-    }
-    void evaluate(const b::evaluation& state,b::equations& out) override {
-        const double high=value(state.time)/resistance, low=(1-value(state.time))/resistance;
-        out.branch(y_,high_,(state.value(y_)-state.value(high_))*high,0,high,0);
-        out.branch(y_,low_,(state.value(y_)-state.value(low_))*low,0,low,0);
-    }
-};
-
-// Observe only accepted electrical state. Rejected Newton trials cannot drive
-// the controller or leak into the waveform.
-class accepted_probe : public b::stateful_device {
-    std::vector<std::size_t> indices;
-    std::vector<double> pending;
-public:
-    std::vector<analog::electrical> wires;
-    std::vector<double> values;
-    b::capabilities features() const override { return {.rollback=true}; }
-    void bind(b::binding& binding) override {
-        for (const auto& wire:wires) indices.push_back(binding.node(wire));
-        pending.resize(indices.size());values.resize(indices.size());
-    }
-    void begin_step(double,double) override {}
-    void evaluate(const b::evaluation& state,b::equations&) override {
-        for (std::size_t i=0;i<indices.size();++i) pending[i]=state.value(indices[i]);
-    }
-    void accept() noexcept override { std::copy(pending.begin(),pending.end(),values.begin()); }
-    void reject() noexcept override {}
-};
-
-class compact : public analog::osdi::device {
-public:
-    std::vector<analog::electrical> pins;
-protected:
-    std::vector<analog::electrical> terminals() const override{return pins;}
-};
-
-class reporting_backend : public b::backend_solver {
-    bool first=true;
-public:
-    using b::backend_solver::backend_solver;
-    std::vector<double> solve(std::size_t n,const std::vector<analog::matrix_entry>& a,const std::vector<double>& rhs) override {
-        if(first){std::cout<<"Reduced linear unknowns: "<<n<<std::endl;first=false;}
-        return b::backend_solver::solve(n,a,rhs);
-    }
-};
-
+#include "process_circuit.h"
 struct event {double time;int kind;unsigned sample,bit;};
 class sar_steps : public b::fixed_step {
     accepted_probe& probe;
@@ -181,44 +103,10 @@ int main(int argc,char** argv){
     auto source=[&](std::string a,std::vector<std::pair<double,double>> points){auto p=std::make_unique<b::sim_pwl_voltage_source>();p->P=wire(a);p->N=wire("0");p->points=std::move(points);devices.push_back(std::move(p));};
     accepted_probe probe;std::vector<std::string> names;double temperature=27;
     std::vector<std::pair<std::string,std::string>> extra_probes;
-    std::map<std::string,std::pair<std::shared_ptr<analog::osdi::model>,std::map<std::string,double>>> bundles;
-    std::map<std::string,std::shared_ptr<analog::osdi::library>> libraries;
+    std::vector<stress_device> stress_devices;
+    load_process_circuit(input,wire,resistor,capacitor,devices,probe,names,temperature,extra_probes,stress_devices);
     const std::array<std::string,6> stress_names={"vgs_max","vgd_max","vgb_max","vds_max","vdb_max","vsb_max"};
     const std::array<std::pair<unsigned,unsigned>,6> stress_pairs={{{1,2},{1,0},{1,3},{0,2},{0,3},{2,3}}};
-    std::map<std::string,std::array<double,6>> stress_limits;
-    struct stress_device {std::string name;std::array<analog::electrical,4> pins;std::array<double,6> limits;};
-    std::vector<stress_device> stress_devices;
-    std::string line;
-    while(std::getline(input,line)){
-        std::istringstream row(line);std::string kind,name,a,c;if(!(row>>kind)||kind=="#")continue;
-        if(kind=="TEMP"){row>>temperature;continue;}
-        if(kind=="PROBE"){row>>name>>a;extra_probes.emplace_back(name,a);continue;}
-        if(kind=="OBS"){row>>name>>a;names.push_back(name);probe.wires.push_back(wire(a));continue;}
-        row>>name>>a>>c;
-        if(kind=="R"||kind=="C"){double value;row>>value;if(kind=="R")resistor(a,c,value);else capacitor(a,c,value);}
-        else if(kind=="M"){
-            std::string s,body,path;row>>s>>body>>std::quoted(path);
-            if(!bundles.contains(path)){
-                std::ifstream f(path);std::string tag,binary,module,key;double value;
-                f>>tag>>std::quoted(binary);if(tag!="binary")throw std::runtime_error("missing OSDI binary");
-                f>>tag>>module;if(tag!="module")throw std::runtime_error("missing OSDI module");
-                std::map<std::string,double> model,instance;
-                while(f>>tag>>key>>value){if(tag!="model"&&tag!="instance")throw std::runtime_error("bad process bundle");
-                    if(!(tag=="model"?model:instance).emplace(key,value).second)throw std::runtime_error("duplicate process parameter");}
-                if(module=="psp103va"){
-                    std::array<double,6> limits;
-                    for(unsigned i=0;i<6;++i)limits[i]=model.at(stress_names[i]);
-                    stress_limits[path]=limits;
-                }
-                auto id=binary+":"+module;if(!libraries.contains(id))libraries[id]=std::make_shared<analog::osdi::library>(binary,module);
-                bundles[path]={std::make_shared<analog::osdi::model>(libraries[id],model),instance};
-            }
-            auto p=std::make_unique<compact>();p->pins={wire(a),wire(c),wire(s),wire(body)};
-            p->process=bundles.at(path).first;p->parameters=bundles.at(path).second;p->temperature_K=temperature+273.15;
-            if(stress_limits.contains(path))stress_devices.push_back({name,{wire(a),wire(c),wire(s),wire(body)},stress_limits.at(path)});
-            devices.push_back(std::move(p));
-        }else throw std::runtime_error("unknown lowered process device");
-    }
     if(names!=std::vector<std::string>{"held","dac","positive","negative"})throw std::runtime_error("incorrect observation contract");
     for(auto name:{"source","IN","VDD","VCORE","DECISION","io_source","core_source"}){names.emplace_back(name);probe.wires.push_back(wire(name));}
     for(auto [name,node]:extra_probes){names.push_back(name);probe.wires.push_back(wire(node));}

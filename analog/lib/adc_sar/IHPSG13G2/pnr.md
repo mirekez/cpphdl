@@ -8,6 +8,8 @@ This source-only commit omits the generated placement, GDS, extraction, JSON
 receipts and deeper candidate archives discussed below. Those measurements
 describe the recorded workspace artifacts, not files delivered in this commit.
 
+The checklist now includes the frozen baseline [GDS, extraction and verification receipts](experiments/physical-v11.tar.gz). Its [ngspice](checklist.md) and [native C++](checklist_cpphdl.md) reports identify the covered revision and operating points.
+
 The current one-slice sizing search and measured extracted trials are in
 [experiments.md](experiments.md). Earlier candidate results and the historical
 PHY requirements matrix are preserved in

@@ -11,18 +11,29 @@ struct Instance {
 };
 
 int main(int argc, char** argv) {
-    const std::string_view option = argc > 1 ? argv[argc - 1] : "";
-    const bool memoizeDeltas = option != "--no-memoize-deltas";
-    if (option == "--memoize-deltas" || !memoizeDeltas) --argc;
-    if (argc < 3 || argc > 6) {
+    int positional = argc;
+    while (positional > 3 && std::string_view(argv[positional - 1]).starts_with("--"))
+        --positional;
+    if (positional < 3 || positional > 6) {
         std::cerr << "usage: cpphdl-graph-link plan model.h [chunk-size [threads [split-chunks]]] "
-                     "[--memoize-deltas|--no-memoize-deltas]\n";
+                     "[--memoize-deltas|--no-memoize-deltas] [--owned-memories]\n";
         return 2;
     }
     try {
+        bool memoizeDeltas = true;
+        bool ownedMemories = false;
+        for (int i = positional; i < argc; ++i) {
+            const std::string_view option = argv[i];
+            if (option == "--memoize-deltas") memoizeDeltas = true;
+            else if (option == "--no-memoize-deltas") memoizeDeltas = false;
+            else if (option == "--owned-memories") ownedMemories = true;
+            else throw std::runtime_error("unknown option: " + std::string(option));
+        }
+        if (ownedMemories && !memoizeDeltas)
+            throw std::runtime_error("--owned-memories requires delta memoization");
         // The existing Chipyard build scripts propagate this optimizer setting
         // to the linker. A positional override also supports standalone tools.
-        const char* threadArgument = argc >= 5 ? argv[4] : std::getenv("CPPHDL_OPTIMIZE_THREADS");
+        const char* threadArgument = positional >= 5 ? argv[4] : std::getenv("CPPHDL_OPTIMIZE_THREADS");
         unsigned threads = 1;
         if (threadArgument) {
             std::string text = threadArgument;
@@ -147,9 +158,11 @@ int main(int argc, char** argv) {
             if (!portNames.insert(port.name).second) throw std::runtime_error("duplicate linked port: " + port.name);
         graph.optimize(); graph.compact();
         std::ofstream serialized(std::string(argv[2]) + ".graph"); graph.save(serialized);
-        unsigned chunkSize = argc >= 4 ? std::stoul(argv[3]) : 512;
-        unsigned splitChunks = argc >= 6 ? std::stoul(argv[5]) : 0;
+        unsigned chunkSize = positional >= 4 ? std::stoul(argv[3]) : 512;
+        unsigned splitChunks = positional >= 6 ? std::stoul(argv[5]) : 0;
         if (!chunkSize) throw std::runtime_error("chunk size must be positive");
+        if (ownedMemories)
+            graph.attributes.push_back({"", "native.owned_memories", "1"});
         // Reserve a caller lane for host work only when at least two lanes
         // remain for register cones. Keep the existing one/two-thread schedules.
         // Distributed sinks must finish before host callbacks: otherwise all

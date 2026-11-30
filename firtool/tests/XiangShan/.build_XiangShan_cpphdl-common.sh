@@ -4,7 +4,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/.XiangShan-common.sh"
 
 mode=${1:?C++HDL backend required}
 generated=${2:?generated model directory required}
-mode_root="$optimized_root/$mode"
+mode_root=$(backend_directory "$mode")
 build_jobs=${CPPHDL_BUILD_JOBS:-1}
 [[ -f "$cpphdl_include/cpphdl.h" ]] || die "cpphdl.h not found in $cpphdl_include"
 mkdir -p "$mode_root"
@@ -16,7 +16,7 @@ case "$mode" in
   optimize-combs)
     sources="$mode_root/schedule"
     mkdir -p "$sources"
-    threads=${CPPHDL_OPTIMIZE_THREADS:-1}
+    threads=${XIANGSHAN_THREADS:-${CPPHDL_OPTIMIZE_THREADS:-1}}
     positive_integer CPPHDL_OPTIMIZE_THREADS "$threads"
     printf '\n==> Schedule XiangShan C++HDL combinational logic\n'
     "$cpphdl_tool" --optimize-combs SimTop --optimize-threads "$threads" \
@@ -27,20 +27,26 @@ case "$mode" in
     ;;
   native-graph)
     sources="$mode_root/partitions"
+    partitions="$build_root/o2/native-graph/partitions"
     jobs=${CPPHDL_GRAPH_JOBS:-1}
-    threads=${CPPHDL_OPTIMIZE_THREADS:-1}
+    threads=${XIANGSHAN_THREADS:-${CPPHDL_OPTIMIZE_THREADS:-1}}
     positive_integer CPPHDL_GRAPH_JOBS "$jobs"
     positive_integer CPPHDL_OPTIMIZE_THREADS "$threads"
     case "${XIANGSHAN_NATIVE_MEMOIZE_DELTAS:-1}" in
-      0) memoization=(--no-memoize-deltas) ;;
-      1) memoization=() ;;
+      0) graph_options=(--no-memoize-deltas) ;;
+      # The harness accesses graph storage exclusively through its ports.
+      1) graph_options=(--owned-memories) ;;
       *) die "XIANGSHAN_NATIVE_MEMOIZE_DELTAS must be 0 or 1" ;;
     esac
     cxx=${CPPHDL_GRAPH_CXX:-${CXX:-c++}}
     printf '\n==> Lower XiangShan C++HDL modules to native graph partitions\n'
     python3 "$firtool_root/graph_partitions.py" --top SimTop \
-      --source "$generated" --output "$sources" --cpphdl "$cpphdl_tool" \
+      --source "$generated" --output "$partitions" --cpphdl "$cpphdl_tool" \
       --include "$cpphdl_include" --jobs "$jobs" 2>&1 | tee "$mode_root/partitions.log"
+    if [[ "$sources" != "$partitions" ]]; then
+      mkdir -p "$sources"
+      cp "$partitions/hosts.json" "$sources/hosts.json"
+    fi
     linker="$mode_root/graph-link"
     if [[ ! -x "$linker" || "$cpphdl_root/tools/cpphdl-graph-link.cpp" -nt "$linker" ||
           "$cpphdl_include/cpphdl_graph.h" -nt "$linker" ||
@@ -50,7 +56,11 @@ case "$mode" in
     fi
     # Bound each translation unit of the full-chip model independently.
     rm -f -- "$sources"/model.part.*.cpp
-    "$linker" "$sources/link.plan" "$sources/model.h" 512 "$threads" 16 "${memoization[@]}"
+    "$linker" "$partitions/link.plan" "$sources/model.h" 512 "$threads" 16 "${graph_options[@]}"
+    if [[ $threads != 1 ]]; then
+      grep -Fq "__cpphdl_thread_count = $threads;" "$sources/model.h" ||
+        die "XiangShan native graph did not emit $threads simulation threads"
+    fi
     python3 "$test_root/prepare_model.py" graph-hosts "$sources" --generated "$generated"
     ;;
   *) die "unknown C++HDL backend: $mode" ;;

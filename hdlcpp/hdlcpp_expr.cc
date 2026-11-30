@@ -1061,6 +1061,24 @@
         return out;
     }
 
+    bool isOneBitOperatorResult(const ExpressionSyntax& expr)
+    {
+        if (expr.kind == SyntaxKind::ParenthesizedExpression) {
+            return isOneBitOperatorResult(*expr.as<ParenthesizedExpressionSyntax>().expression);
+        }
+        if (BinaryExpressionSyntax::isKind(expr.kind)) {
+            auto op = tok(expr.as<BinaryExpressionSyntax>().operatorToken);
+            return op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" ||
+                   op == ">=" || op == "&&" || op == "||";
+        }
+        if (PrefixUnaryExpressionSyntax::isKind(expr.kind)) {
+            auto op = tok(expr.as<PrefixUnaryExpressionSyntax>().operatorToken);
+            return op == "!" || op == "&" || op == "|" || op == "^" || op == "~&" ||
+                   op == "~|" || op == "~^" || op == "^~";
+        }
+        return expr.kind == SyntaxKind::InsideExpression;
+    }
+
     std::string exprWidth(const ExpressionSyntax& expr)
     {
         if (expr.kind == SyntaxKind::StringLiteralExpression) {
@@ -1069,6 +1087,9 @@
         }
         if (expr.kind == SyntaxKind::ParenthesizedExpression) {
             return exprWidth(*expr.as<ParenthesizedExpressionSyntax>().expression);
+        }
+        if (isOneBitOperatorResult(expr)) {
+            return "1";
         }
         auto text = trim(expr.toString());
         auto quote = text.find('\'');
@@ -1520,9 +1541,6 @@
         if (PrefixUnaryExpressionSyntax::isKind(expr.kind)) {
             auto& u = expr.as<PrefixUnaryExpressionSyntax>();
             auto op = tok(u.operatorToken);
-            if (op == "!" || op == "&" || op == "|" || op == "^" || op == "~&" || op == "~|" || op == "~^" || op == "^~") {
-                return "1";
-            }
             // Unary bitwise complement is self-determined from its operand in SV.
             // Slang can report the width propagated by the enclosing assignment,
             // which must not widen a bit-select used as a concatenation operand.
@@ -1706,10 +1724,6 @@
         if (BinaryExpressionSyntax::isKind(expr.kind)) {
             auto& b = expr.as<BinaryExpressionSyntax>();
             auto op = tok(b.operatorToken);
-            if (op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=" ||
-                op == "&&" || op == "||") {
-                return "1";
-            }
             auto usableWidth = [](std::string width) {
                 width = foldWidth(std::move(width));
                 if (width.find(".bits(") != std::string::npos ||
@@ -2036,6 +2050,23 @@
         return "";
     }
 
+    std::string emitConcatOperand(const ExpressionSyntax& expr, const std::string& width,
+                                  bool runtimeWidth = false)
+    {
+        // The result of a comparison, logical operator, or reduction has one
+        // bit even when numeric emission contains casts of wider arguments.
+        if (isOneBitOperatorResult(expr)) {
+            return "logic<1>(" + emitNumericExpr(expr) + ")";
+        }
+        // The numeric emitter returns a uint64_t for packed reads. Keep the
+        // structured value when the operand can span more than one word,
+        // including widths that are only known after template substitution.
+        if (!runtimeWidth && !width.empty() && (!isNumber(width) || std::stoul(width) > 64)) {
+            return emitExpr(expr);
+        }
+        return emitNumericExpr(expr);
+    }
+
     std::string emitConcat(const ConcatenationExpressionSyntax& c)
     {
         std::vector<std::pair<std::string, std::string>> parts;
@@ -2092,7 +2123,7 @@
                 valueType == "u8" || valueType == "u16" || valueType == "u32" || valueType == "u64" ||
                 valueType == "uint8_t" || valueType == "uint16_t" || valueType == "uint32_t" || valueType == "uint64_t" ||
                 valueType.rfind("logic<", 0) == 0 || valueType.rfind("u<", 0) == 0;
-            auto numericEmitted = emitNumericExpr(*e);
+            auto numericEmitted = emitConcatOperand(*e, width, operandRuntimeWidth);
             const bool numericIsOneBit = emittedOneBitValueExpr(numericEmitted) &&
                 (width.empty() || width == "1");
             if (numericIsOneBit) {
@@ -2291,7 +2322,10 @@
                     width = "cpphdl::type_width<std::remove_cvref_t<decltype(" + emitExpr(*e) + ")>>()";
                 }
             }
-            auto emitted = emitNumericExpr(*e);
+            if (auto rangeWidth = rangeSelectOperandWidth(*e); !rangeWidth.empty()) {
+                width = rangeWidth;
+            }
+            auto emitted = emitConcatOperand(*e, width, textMentionsRuntimeIndex(width));
             if (!width.empty() && width.find("type_width<") != std::string::npos) {
                 emitted = "cpphdl::pack_value<" + width + ">(" + emitExpr(*e) + ")";
             }
@@ -5910,20 +5944,7 @@
             }
         }
         if (width == "1") {
-            bool knownOneBit = false;
-            if (expr.kind == SyntaxKind::InsideExpression) {
-                knownOneBit = true;
-            }
-            if (BinaryExpressionSyntax::isKind(expr.kind)) {
-                auto op = tok(expr.as<BinaryExpressionSyntax>().operatorToken);
-                knownOneBit = (op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=" ||
-                               op == "&&" || op == "||");
-            }
-            if (PrefixUnaryExpressionSyntax::isKind(expr.kind)) {
-                auto op = tok(expr.as<PrefixUnaryExpressionSyntax>().operatorToken);
-                knownOneBit = (op == "!" || op == "&" || op == "|" || op == "^" || op == "~&" ||
-                               op == "~|" || op == "~^" || op == "^~");
-            }
+            bool knownOneBit = isOneBitOperatorResult(expr);
             if (expr.kind == SyntaxKind::ElementSelectExpression) {
                 auto& e = expr.as<ElementSelectExpressionSyntax>();
                 knownOneBit = e.select && e.select->selector && e.select->selector->kind == SyntaxKind::BitSelect;

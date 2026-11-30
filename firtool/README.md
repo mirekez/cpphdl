@@ -67,6 +67,15 @@ plain C++, `native-graph/` for graphs, and the directory itself for optimized
 combs. Graph extraction caches are in `native-graph/runtime/partitions/`.
 Verilator artifacts are under `chipyard/sims/verilator/`.
 
+## One- and four-thread comparison
+
+Run `./.compare.sh` to compare Rocket64 Verilator and C++HDL native graph
+at one and four simulation threads. It uses a prepared Chipyard checkout,
+builds missing configurations at `-O2`, and runs the same matrix ELF through
+the existing run scripts. Use `--runs 3` for medians or `--rebuild` to invoke
+the build scripts again. The summary and per-run logs are under
+`benchmarks/rocket64/compare.*`.
+
 ## Current Measurements
 
 Measured on **2026-10-12**, on a four-vCPU Ryzen 5 5600H VM. Each executable was

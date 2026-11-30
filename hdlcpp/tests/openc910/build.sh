@@ -2,24 +2,65 @@
 set -euo pipefail
 
 die() { echo "OpenC910: $*" >&2; exit 1; }
+
+tool() {
+    local candidate executable
+    for candidate in "$@"; do
+        if executable=$(command -v -- "$candidate") && [[ -x "$executable" ]]; then
+            # Preserve compiler driver names such as clang++ when they are symlinks.
+            realpath -ms -- "$executable"
+            return
+        fi
+    done
+    die "cannot find executable: $*"
+}
+
 initialize() {
     SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
     REPO=$(cd "$SCRIPT_DIR/../../.." && pwd)
-    ROOT=$(realpath -m "${OPENC910_WORK_ROOT:-/tmp/openc910-bash-$UID}")
-    [[ "$ROOT" == /tmp/* && "$ROOT" != /tmp/ && "$ROOT" != *[[:space:]]* ]] || die 'work root must be below /tmp without whitespace'
-    SOURCE="$ROOT/source"
+    ROOT=$(realpath -m "${OPENC910_WORK_ROOT:-$SCRIPT_DIR/build}")
+    SOURCE="$SCRIPT_DIR/openc910"
     REVISION=b91c90914c19f114d35c8f6b73408eb241ed847c
-    CXX=${CPPHDL_CXX:-$REPO/.conda/bin/clang++}
-    HDLCPP=${HDLCPP:-$REPO/hdlcpp/build/hdlcpp}
-    CPPHDL=${CPPHDL:-$REPO/build/cpphdl}
-    VERILATOR=${VERILATOR:-$HOME/cva6/tools/verilator-new/bin/verilator}
-    CROSS=${OPENC910_CROSS:-$HOME/riscv/bin/riscv32-unknown-elf-}
-    export HDLCPP CPPHDL
-    CPU=${OPENC910_CPU:-2}
-    CPUS4=${OPENC910_CPUS4:-2,3,4,5}
+    JOBS=${OPENC910_JOBS:-2}
+    [[ "$JOBS" =~ ^[1-9][0-9]*$ ]] || die 'OPENC910_JOBS must be a positive integer'
     export CODE_BASE_PATH="$SOURCE/C910_RTL_FACTORY" CCACHE_DISABLE=1
     export OPENC910_WORK_ROOT="$ROOT" TMPDIR="$ROOT/tmp"
     mkdir -p "$ROOT/tmp" "$ROOT/logs" "$ROOT/stamps"
+}
+
+host_cxx() {
+    if [[ -n ${CPPHDL_CXX:-} ]]; then
+        tool "$CPPHDL_CXX"
+    else
+        tool "$REPO/.conda/bin/clang++" clang++ c++
+    fi
+}
+
+cpphdl_tool() {
+    if [[ -n ${CPPHDL:-} ]]; then
+        tool "$CPPHDL"
+    else
+        tool "$REPO/build/Release/cpphdl" "$REPO/build/cpphdl" cpphdl
+    fi
+}
+
+hdlcpp_tool() {
+    if [[ -n ${HDLCPP:-} ]]; then
+        tool "$HDLCPP"
+    elif [[ -f "$REPO/hdlcpp/slang/CMakeLists.txt" ]]; then
+        # The benchmark uses its own build of the current converter sources.
+        # Standalone HDLCPP needs no LLVM or top-level C++HDL test targets.
+        local output="$ROOT/tools/hdlcpp" compiler
+        compiler=$(host_cxx) || exit 1
+        cmake -S "$REPO/hdlcpp" -B "$output" -G 'Unix Makefiles' \
+            -DCMAKE_BUILD_TYPE=Release "-DCMAKE_CXX_COMPILER=$compiler" \
+            '-DCMAKE_CXX_FLAGS_RELEASE=-O1 -DNDEBUG -g0' >&2 || die 'could not configure the OpenC910 HDLCPP build'
+        cmake --build "$output" --target hdlcpp --parallel "$JOBS" >&2 ||
+            die 'could not build hdlcpp from the current checkout'
+        tool "$output/hdlcpp"
+    else
+        tool "$REPO/build/hdlcpp/hdlcpp" "$REPO/build/hdlcpp/Release/hdlcpp" "$REPO/hdlcpp/build/hdlcpp" hdlcpp
+    fi
 }
 
 stage() {
@@ -33,7 +74,11 @@ stage() {
     # Address-space reservations are not resident RAM, so do not cap them.
     ram_limit=$(awk '/MemTotal:/ {print $2}' /proc/meminfo)
     echo "  resident RAM limit: $ram_limit KiB (full physical memory)"
-    setsid bash -c 'ulimit -c 0; ulimit -v unlimited; ulimit -s 262144; ulimit -f 786432; exec timeout --kill-after=5s 86400 "$@"' bash "$@" > "$ROOT/logs/$label.log" 2>&1 &
+    setsid bash -c '
+        ulimit -S -c 0
+        ulimit -S -s 262144 2>/dev/null || true
+        exec timeout --kill-after=5s 86400 "$@"
+    ' bash "$@" > "$ROOT/logs/$label.log" 2>&1 &
     child=$!
     trap 'kill -- -"$child" 2>/dev/null || true; wait "$child" 2>/dev/null || true' EXIT
     while kill -0 "$child" 2>/dev/null; do
@@ -54,23 +99,48 @@ stage() {
     if (( status )); then tail -30 "$ROOT/logs/$label.log" >&2; return "$status"; fi
 }
 
-prepare() {
-    if [[ ! -d "$SOURCE/.git" ]]; then
-        git clone --filter=blob:none --no-checkout --depth 1 https://github.com/XUANTIE-RV/openc910.git "$SOURCE"
-        git -C "$SOURCE" sparse-checkout set C910_RTL_FACTORY/gen_rtl C910_RTL_FACTORY/setup smart_run
-        git -C "$SOURCE" fetch --depth 1 origin "$REVISION"
-        git -C "$SOURCE" checkout --detach "$REVISION"
+prepare_source() (
+    # Work roots can differ, but the upstream checkout is shared by this fixture.
+    exec 8<"$SCRIPT_DIR"
+    flock 8
+    if [[ ! -e "$SOURCE" && ! -L "$SOURCE" ]]; then
+        local checkout
+        checkout=$(mktemp -d "$SCRIPT_DIR/.openc910-clone.XXXXXXXX")
+        trap 'rm -rf -- "$checkout"' EXIT
+        git clone --depth 1 --no-checkout https://github.com/XUANTIE-RV/openc910.git "$checkout"
+        if [[ $(git -C "$checkout" rev-parse HEAD) != "$REVISION" ]]; then
+            git -C "$checkout" fetch --depth 1 origin "$REVISION"
+        fi
+        git -C "$checkout" checkout --detach "$REVISION"
+        mv -T -- "$checkout" "$SOURCE"
     fi
-    [[ $(git -C "$SOURCE" rev-parse HEAD) == "$REVISION" ]] || die 'unexpected source revision'
+    [[ -d "$SOURCE/.git" && $(git -C "$SOURCE" rev-parse HEAD) == "$REVISION" ]] ||
+        die "expected OpenC910 revision $REVISION at $SOURCE"
+)
+
+prepare() {
+    prepare_source
+    rm -f -- "$ROOT/prepared"
+    local cross_gcc CROSS CXX
+    CXX=$(host_cxx)
+    if [[ -n ${OPENC910_CROSS:-} ]]; then
+        cross_gcc=$(tool "${OPENC910_CROSS}gcc")
+    else
+        cross_gcc=$(tool riscv64-unknown-elf-gcc riscv64-linux-gnu-gcc riscv32-unknown-elf-gcc \
+            "$HOME/riscv/bin/riscv64-unknown-elf-gcc" "$HOME/riscv/bin/riscv32-unknown-elf-gcc")
+    fi
+    CROSS=${cross_gcc%gcc}
     # The original smart_run harness holds hart 1 in reset: one active core.
     # Preserve that RTL configuration in both toolchains.
-    mkdir -p "$ROOT/elf" "$ROOT/rtl" "$ROOT/tools" "$SOURCE/smart_run/work"
+    mkdir -p "$ROOT/elf" "$ROOT/rtl" "$ROOT/tools"
     "$CXX" -std=c++17 -O2 "$SCRIPT_DIR/available_space.cpp" -o "$ROOT/tools/available-space"
-    local flags=(-O2 -march=rv64imac_zicsr_zifencei -mabi=lp64 -mcmodel=medany -msmall-data-limit=0 -ffreestanding -fno-builtin -nostdlib -nostartfiles)
+    local flags=(-O2 -march=rv64imac_zicsr_zifencei -mabi=lp64 -mcmodel=medany -msmall-data-limit=0
+        -ffreestanding -fno-builtin -fno-pie -fno-stack-protector)
     "${CROSS}g++" "${flags[@]}" -fno-exceptions -fno-rtti -DMATRIX_SIZE=32 -DMATRIX_REPEATS=1 -c "$SCRIPT_DIR/../cva6/matrix_multiply_large.cpp" -o "$ROOT/elf/matrix.o"
     "${CROSS}gcc" "${flags[@]}" -c "$SCRIPT_DIR/runtime.c" -o "$ROOT/elf/runtime.o"
     "${CROSS}gcc" "${flags[@]}" -c "$SCRIPT_DIR/start.S" -o "$ROOT/elf/start.o"
-    "${CROSS}gcc" "${flags[@]}" -Wl,--no-relax -T "$SCRIPT_DIR/link.ld" "$ROOT/elf/start.o" "$ROOT/elf/matrix.o" "$ROOT/elf/runtime.o" -o "$ROOT/elf/matrix.elf"
+    "${CROSS}gcc" "${flags[@]}" -nostdlib -static -no-pie -Wl,--no-relax,--build-id=none \
+        -T "$SCRIPT_DIR/link.ld" "$ROOT/elf/start.o" "$ROOT/elf/matrix.o" "$ROOT/elf/runtime.o" -o "$ROOT/elf/matrix.elf"
     "${CROSS}objcopy" -O binary "$ROOT/elf/matrix.elf" "$ROOT/elf/matrix.bin"
     # The upstream loader interprets each printed word as four bytes in file order.
     od -An -v -t x1 "$ROOT/elf/matrix.bin" | gawk -v root="$ROOT/elf" '
@@ -107,17 +177,25 @@ prepare() {
 
 verilator_build() {
     local mode=$1 threads=1 output="$ROOT/$1"
+    local simulator compiler
+    if [[ -n ${VERILATOR:-} ]]; then
+        simulator=$(tool "$VERILATOR")
+    else
+        simulator=$(tool verilator "$REPO/.conda/bin/verilator")
+    fi
+    compiler=$(host_cxx)
     [[ "$mode" != *4threads ]] || threads=4
     mkdir -p "$output"
-    cd "$SOURCE/smart_run/work"
+    # smart.fl uses paths relative to a child of smart_run.
+    cd "$SOURCE/smart_run/logical"
     # Current Verilator uses -O3 for RTL optimization; keep upstream -Os for C++.
-    "$VERILATOR" -O3 --no-timing --x-assign 0 -Wno-fatal --threads "$threads" --cc --exe --top-module top \
+    "$simulator" -O3 --no-timing --x-assign 0 -Wno-fatal --threads "$threads" --cc --exe --top-module top \
         -f "$SOURCE/smart_run/logical/filelists/ip.fl" -f "$SOURCE/smart_run/logical/filelists/smart.fl" \
         +incdir+"$SOURCE/smart_run/logical/tb" -y "$SOURCE/smart_run/logical/tb" +define+NO_DUMP \
         "$ROOT/rtl/top.v" "$SCRIPT_DIR/run_verilator.cpp" --Mdir "$output" --output-split 10000 --output-split-cfuncs 100 \
-        -CFLAGS '-std=c++17'
+        -CFLAGS "-std=c++17 -DOPENC910_THREADS=$threads"
     [[ -s "$output/Vtop_classes.mk" && -s "$output/Vtop__verFiles.dat" ]] || die 'Verilator generation is incomplete'
-    make -C "$output" -f "$SOURCE/smart_run/logical/tb/Makefile_obj" -j1 "CXX=$CXX" Vtop
+    make -C "$output" -f "$SOURCE/smart_run/logical/tb/Makefile_obj" -j"$JOBS" "CXX=$compiler" Vtop
     grep -Eq "::threads\(\) const \\{ return ${threads}; \\}" "$output/Vtop.cpp" || die 'wrong Verilator thread count'
     # Keep generated units until validation succeeds so a harness fix can reuse
     # the unchanged objects. Successful runs remove these temporary files.
@@ -130,7 +208,7 @@ native_pch_signature() {
         find "$REPO/include" -type f -name '*.h' -print0 | sort -z | xargs -0 sha256sum
         # Clang validates imported header mtimes as well as their contents.
         # Regenerating identical headers must invalidate a retained PCH too.
-        stat -c '%n %s %y' "$SCRIPT_DIR/model_top.h"
+        stat -c '%n %s %y' "$SCRIPT_DIR/model_top.h" "$ROOT/ordinary/all_generated.h"
         find "$ROOT/ordinary/generated" "$REPO/include" -type f -name '*.h' -printf '%p %s %T@\n' | sort
     } | sha256sum
 }
@@ -181,14 +259,15 @@ native_pch() {
 native_graph_signature() {
     {
         printf 'OpenC910 final native graph v1: C++23 SYNTHESIS\n'
-        sha256sum "$CPPHDL" "$CXX" "$ROOT/stamps/hdlcpp" "$SCRIPT_DIR/model_top.h" "$SCRIPT_DIR/native_graph_top.cpp"
+        sha256sum "$cpphdl" "$CXX" "$ROOT/stamps/hdlcpp" "$SCRIPT_DIR/model_top.h" "$SCRIPT_DIR/native_graph_top.cpp"
         find "$REPO/include" -type f -name '*.h' -print0 | sort -z | xargs -0 sha256sum
     } | sha256sum
 }
 
 native_frontend() {
     local output="$ROOT/native-frontend" signature
-    sha256sum --check --status "$ROOT/stamps/hdlcpp"
+    sha256sum --check --status "$ROOT/stamps/hdlcpp" ||
+        die 'run .build_openc910_hdlcpp.sh to generate the C++ RTL'
     signature=$(native_graph_signature)
     if [[ -s "$output/model.graph" && -f "$ROOT/stamps/native-frontend" ]] &&
        [[ $(head -1 "$ROOT/stamps/native-frontend") == "$signature" ]] &&
@@ -201,7 +280,7 @@ native_frontend() {
     mkdir -p "$output"
     # Thread partitioning belongs to the standard graph emitter. Lower the same
     # C++ hierarchy once for both thread counts, retaining its RAMs and operators.
-    CPPHDL_GRAPH_PROGRESS=1 "$CPPHDL" --lower-cpp-graph "$SCRIPT_DIR/native_graph_top.cpp" \
+    CPPHDL_GRAPH_PROGRESS=1 "$cpphdl" --lower-cpp-graph "$SCRIPT_DIR/native_graph_top.cpp" \
         "$output/model.graph" elaboration_root --final-native -- -std=c++23 \
         -I"$REPO/include" -DSYNTHESIS -w -I"$ROOT/ordinary" \
         -include-pch "$ROOT/ordinary-pch/model.pch"
@@ -215,7 +294,10 @@ native_frontend() {
 }
 
 native_build() {
-    local mode=$1 threads=1 output="$ROOT/$1" part index=0
+    local mode=$1 threads=1 output="$ROOT/$1" part
+    local CXX cpphdl
+    CXX=$(host_cxx)
+    cpphdl=$(cpphdl_tool)
     [[ "$mode" == cpphdl-native-graph || "$mode" == cpphdl-native-graph-4threads ]] || die 'invalid native backend'
     [[ "$mode" != *4threads ]] || threads=4
     native_frontend
@@ -224,8 +306,12 @@ native_build() {
     mkdir -p "$output/graph"
     # Use the exact emitter and flags used by cpphdl --native-graph. Only the
     # serialized frontend result is shared; each backend gets its own schedule.
+    local memoization=()
+    if [[ ${OPENC910_MEMOIZE_DELTAS:-1} == 0 ]]; then
+        memoization+=(--no-memoize-deltas)
+    fi
     "$CXX" -std=c++23 -O1 -I"$REPO/include" "$REPO/tools/cpphdl-graph-emit.cpp" -o "$output/graph/lower"
-    "$output/graph/lower" "$ROOT/native-frontend/model.graph" "$output/graph/model.h" 512 "$threads" "$output/graph/memories.tsv" 64
+    "$output/graph/lower" "$ROOT/native-frontend/model.graph" "$output/graph/model.h" 512 "$threads" "$output/graph/memories.tsv" 64 "${memoization[@]}"
     rm -- "$output/graph/lower"
     local lanes
     lanes=$(sed -n 's/.*__cpphdl_thread_count = \([0-9]*\);.*/\1/p' "$output/graph/model.h")
@@ -237,13 +323,21 @@ native_build() {
         }
         END {if(count!=16) exit 1}' "$output/graph/memories.tsv" > "$output/native_memory.h"
     local flags=(-std=c++23 -O2 -g0 -pthread -I"$SCRIPT_DIR" -I"$output/graph" -I"$output" -I"$REPO/include")
+    if (( threads > 1 )); then
+        # Some libstdc++ versions can lose an atomic notification after a
+        # release store. Use the native executor's existing workaround.
+        flags+=(-DFIX_SYNCHRO_STALLING_LOCK)
+    fi
+    local sources=("$SCRIPT_DIR/run_cpphdl.cpp" "$SCRIPT_DIR/model_native.cpp" "$output/graph/"model.part.*.cpp)
     local objects=()
-    # Compile separately: linking every source in a single compiler invocation
-    # retains temporary objects and obscures which unit exhausted resources.
-    for part in "$SCRIPT_DIR/run_cpphdl.cpp" "$SCRIPT_DIR/model_native.cpp" "$output/graph/"model.part.*.cpp; do
-        "$CXX" "${flags[@]}" -c "$part" -o "$output/part-$index.o"
-        objects+=("$output/part-$index.o")
-        ((index+=1))
+    printf '%s\0' "${sources[@]}" | xargs -0 -P "$JOBS" -I '{}' bash -euc '
+        source=$1
+        output=$2
+        shift 2
+        exec "$@" -c "$source" -o "$output/${source##*/}.o"
+    ' bash '{}' "$output" "$CXX" "${flags[@]}"
+    for part in "${sources[@]}"; do
+        objects+=("$output/${part##*/}.o")
     done
     "$CXX" "${objects[@]}" -pthread -latomic -o "$output/run"
     rm -- "${objects[@]}"
@@ -251,6 +345,8 @@ native_build() {
 
 cpp_build() {
     local mode=$1 output="$ROOT/$1"
+    local CXX cpphdl
+    CXX=$(host_cxx)
     [[ "$mode" == cpphdl || "$mode" == cpphdl-optimize-combs ]] || die 'invalid C++ backend'
     sha256sum --check --status "$ROOT/stamps/hdlcpp"
     [[ ! -e "$output" ]] || rm -r -- "$output"
@@ -258,7 +354,8 @@ cpp_build() {
     local flags=(-std=c++23 -O2 -g0 -pthread -I"$ROOT/ordinary" -I"$SCRIPT_DIR" -I"$output" -I"$REPO/include")
     local extra=()
     if [[ "$mode" == cpphdl-optimize-combs ]]; then
-        CPPHDL_OPTIMIZE_COMBS_DYNAMIC_VALUES_PER_CHUNK=1000 "$CPPHDL" \
+        cpphdl=$(cpphdl_tool)
+        CPPHDL_OPTIMIZE_COMBS_DYNAMIC_VALUES_PER_CHUNK=1000 "$cpphdl" \
             --optimize-combs OpenC910Model --generated-dir "$output" "$SCRIPT_DIR/combs_top.cpp" \
             -- -std=c++26 -w -I"$ROOT/ordinary" -I"$SCRIPT_DIR" -I"$REPO/include"
         flags+=(-DOPENC910_OPTIMIZE_COMBS)
@@ -297,8 +394,38 @@ build_model() {
 }
 
 simulate() {
-    local mode=$1 phase=$2 affinity=$CPU
-    [[ "$mode" != *4threads ]] || affinity=$CPUS4
+    local mode=$1 phase=$2 affinity=${OPENC910_CPU:-} threads=1
+    if [[ "$mode" == *4threads ]]; then
+        affinity=${OPENC910_CPUS4:-}
+        threads=4
+    fi
+    if [[ -z "$affinity" ]]; then
+        local allowed cpu siblings
+        local -a cpus=() physical=() shared=()
+        local -A used=()
+        allowed=$(LC_ALL=C taskset -pc "$BASHPID")
+        mapfile -t cpus < <(awk -F, '
+            { for (i=1; i<=NF; i++) {
+                n=split($i, span, "-");
+                for (cpu=span[1]; cpu<=(n==2 ? span[2] : span[1]); cpu++) print cpu;
+            } }
+        ' <<< "${allowed##*: }")
+        # Respect cpusets and prefer distinct physical cores for both simulators.
+        for cpu in "${cpus[@]}"; do
+            if ! read -r siblings 2>/dev/null < "/sys/devices/system/cpu/cpu$cpu/topology/thread_siblings_list"; then
+                siblings=$cpu
+            fi
+            if [[ ${used[$siblings]+set} ]]; then
+                shared+=("$cpu")
+            else
+                physical+=("$cpu")
+                used[$siblings]=1
+            fi
+        done
+        cpus=("${physical[@]}" "${shared[@]}")
+        affinity=$(IFS=,; printf '%s' "${cpus[*]:0:threads}")
+        [[ -n "$affinity" ]] || die 'could not determine allowed CPUs'
+    fi
     mkdir -p "$ROOT/runs/$mode/$phase"
     cd "$ROOT/runs/$mode/$phase"
     # A failed or incomplete runner must not inherit an earlier PASS or trace.
@@ -315,18 +442,21 @@ simulate() {
 }
 
 run_model() {
-    local mode=$1
+    local mode=$1 label phase validation timed
+    local checksum='CVA6_MMUL size=32 repeats=1 macs=32768 checksum=0xd687fdc5'
     sha256sum --check --status "$ROOT/stamps/$mode" "$ROOT/elf/image.sha256"
     if [[ "$mode" != verilator ]]; then
         sha256sum --check --status "$ROOT/runs/verilator/reference.sha256" || die 'rerun original Verilator to establish a current reference'
     fi
-    stage "validate-$mode" bash "$SCRIPT_DIR/build.sh" simulate "$mode" validation
-    grep -qx 'TEST PASS' "$ROOT/runs/$mode/validation/run_case.report"
-    grep -qx 'CVA6_MMUL size=32 repeats=1 macs=32768 checksum=0xd687fdc5' "$ROOT/logs/validate-$mode.log"
-    stage "run-$mode" bash "$SCRIPT_DIR/build.sh" simulate "$mode" timed
-    grep -qx 'TEST PASS' "$ROOT/runs/$mode/timed/run_case.report"
-    grep -qx 'CVA6_MMUL size=32 repeats=1 macs=32768 checksum=0xd687fdc5' "$ROOT/logs/run-$mode.log"
-    local validation timed
+    for phase in validation timed; do
+        label="run-$mode"
+        if [[ "$phase" == validation ]]; then label="validate-$mode"; fi
+        stage "$label" bash "$SCRIPT_DIR/build.sh" simulate "$mode" "$phase"
+        grep -qx 'TEST PASS' "$ROOT/runs/$mode/$phase/run_case.report" ||
+            die "missing TEST PASS for $mode ($phase)"
+        grep -qx "$checksum" "$ROOT/logs/$label.log" ||
+            die "matrix checksum missing or incorrect in $ROOT/logs/$label.log"
+    done
     validation=$(sed -n 's/^OPENC910_BENCH \(total_cycles=[0-9]* commits=[0-9]*\) work_seconds=.*/\1/p' "$ROOT/logs/validate-$mode.log")
     timed=$(sed -n 's/^OPENC910_BENCH \(total_cycles=[0-9]* commits=[0-9]*\) work_seconds=.*/\1/p' "$ROOT/logs/run-$mode.log")
     [[ -n "$validation" && "$validation" == "$timed" ]] || die 'traced and timed runs disagree'
@@ -351,7 +481,7 @@ main() {
     local action=${1:-help}; shift || true
     if [[ "$action" == help || " $* " == *' --help '* ]]; then
         echo 'Pinned one-core OpenC910, unchanged CVA6 32x32 integer matmul source.'
-        echo 'Artifacts: OPENC910_WORK_ROOT=/tmp/openc910-bash-$UID. Build with .build_openc910.sh first.'
+        echo 'Run .build_openc910.sh first. Artifacts default to ./build (override OPENC910_WORK_ROOT).'
         return
     fi
     initialize

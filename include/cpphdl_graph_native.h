@@ -950,6 +950,36 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
                     if(owners.at(size_t(chunkOf[producer]))!=owners.at(chunk)||size_t(chunkOf[producer])>=chunk)
                         throw std::runtime_error("native delta cache requires ordered private lane cones");
         }
+        std::vector<unsigned> chunkLane;
+        std::vector<size_t> dirtySlots;
+        size_t dirtySlotCount = dirtyChunkCount;
+        if (memoizeDeltas) {
+            chunkLane.resize(dirtyChunkCount);
+            for (size_t group = 0; group < writeGroups.size(); ++group)
+                if (cachedWriteGroups[group])
+                    chunkLane[transactionChunks[group]] = writeGroups[group].lane;
+            for (const auto& group : stateGroups) chunkLane[group.chunk] = group.lane;
+            for (unsigned lane = 0; lane < taskChunks.size(); ++lane)
+                for (auto chunk : taskChunks[lane]) chunkLane[chunk] = lane;
+            dirtySlots.resize(dirtyChunkCount);
+            if (threads == 1) std::iota(dirtySlots.begin(), dirtySlots.end(), size_t(0));
+            else {
+                // Two phase flags per slot. Keep each lane's range on
+                // separate cache lines, including its transaction chunks.
+                constexpr size_t slotsPerLine = 32;
+                std::vector<size_t> nextSlot(threads);
+                for (auto lane : chunkLane) ++nextSlot[lane];
+                dirtySlotCount = 0;
+                for (auto& laneSlots : nextSlot) {
+                    auto slotCount = laneSlots;
+                    laneSlots = dirtySlotCount;
+                    dirtySlotCount += ((slotCount + slotsPerLine - 1) / slotsPerLine) * slotsPerLine;
+                }
+                for (size_t chunk = 0; chunk < dirtySlots.size(); ++chunk)
+                    dirtySlots[chunk] = nextSlot[chunkLane[chunk]]++;
+            }
+        }
+        auto dirtySlot = [&](size_t chunk) { return dirtySlots[chunk]; };
         std::ofstream header(path), part;
         if (!header) throw std::runtime_error("cannot write native model");
         std::ostream output(header.rdbuf());
@@ -972,7 +1002,7 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
         output << "static constexpr bool __cpphdl_owned_memories = " << (ownedMemories?"true":"false") << ";\n";
         auto invalidateMemoryChunk=[&](int64_t chunk) {
             if(!memoizeDeltas)output << "__cpphdl_cache_valid_" << chunk << " = __cpphdl_settle_cache_valid_" << chunk << " = false;\n";
-            if(memoizeDeltas)output << "__cpphdl_dirty[" << chunk << "].pending[0] = __cpphdl_dirty[" << chunk << "].pending[1] = true;\n";
+            if(memoizeDeltas)output << "__cpphdl_dirty[" << dirtySlot(chunk) << "].pending[0] = __cpphdl_dirty[" << dirtySlot(chunk) << "].pending[1] = true;\n";
         };
         // Coalesce invalidations from all changed write ports of one RAM.
         // The transaction is already validated when these bits are recorded;
@@ -991,7 +1021,7 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
             output << "inline static constexpr std::array<size_t," << offsets.size() << "> __cpphdl_memory_offsets{{";
             for(auto offset:offsets)output << offset << ',';
             output << "}};\ninline static constexpr std::array<size_t," << readers.size() << "> __cpphdl_memory_readers{{";
-            for(auto chunk:readers)output << chunk << ',';
+            for(auto chunk:readers)output << (memoizeDeltas ? dirtySlot(chunk) : chunk) << ',';
             output << "}};\nstruct alignas(64) __cpphdl_MemoryChanges { std::array<uint64_t,"
                    << (memories.size()+63)/64 << "> words{}; };\n"
                    << "std::array<__cpphdl_MemoryChanges," << commitLanes << "> __cpphdl_changed_memories{};\n"
@@ -1249,22 +1279,13 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
         // Root snapshots are updated by the caller before dispatch. Workers
         // propagate exact changed-bit masks forward inside their lane; pending
         // invalidations survive output-only phases which skip some chunks.
-        std::vector<unsigned> chunkLane;
-        if(memoizeDeltas) {
-            chunkLane.resize(dirtyChunkCount);
-            for(size_t group=0;group<writeGroups.size();++group)if(cachedWriteGroups[group])
-                chunkLane.at(transactionChunks[group])=writeGroups[group].lane;
-            for(const auto& group:stateGroups)chunkLane.at(group.chunk)=group.lane;
-            for(unsigned lane=0;lane<taskChunks.size();++lane)
-                for(auto chunk:taskChunks[lane])chunkLane.at(chunk)=lane;
-        }
         auto emitInvalidations = [&](size_t producer,const std::string& delta,int rootLane=-1) {
             auto consumers=chunkConsumers.find(producer);
             if (consumers==chunkConsumers.end()) return;
             for (const auto& [chunk,bits]:consumers->second) {
                 if(rootLane>=0&&chunkLane.at(chunk)!=unsigned(rootLane))continue;
                 if(bits!=mask(nodes[producer].width))output << "if(" << delta << " & " << bits << "ull) ";
-                output << "__cpphdl_dirty[" << chunk << "].pending[0] = __cpphdl_dirty[" << chunk << "].pending[1] = true;\n";
+                output << "__cpphdl_dirty[" << dirtySlot(chunk) << "].pending[0] = __cpphdl_dirty[" << dirtySlot(chunk) << "].pending[1] = true;\n";
             }
         };
         auto emitInvalidation = [&](size_t producer,const std::string& delta,int rootLane=-1) {
@@ -1274,15 +1295,40 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
             output << "}\n";
         };
         if(memoizeDeltas) {
-            const size_t count=dirtyChunkCount;
-            output << "struct alignas(64) __cpphdl_Dirty { std::array<bool,2> pending{{true,true}}; };\n"
+            const size_t count=dirtySlotCount;
+            output << "struct __cpphdl_Dirty { std::array<bool,2> pending{{true,true}}; };\n"
+                   << (threads > 1 ? "alignas(64) " : "")
                    << "std::array<__cpphdl_Dirty," << count << "> __cpphdl_dirty{};\n";
             if(writeTracking) {
-                output << "struct __cpphdl_RootConsumer { uint32_t chunk; uint64_t bits; };\n"
-                       << "inline static constexpr std::array<__cpphdl_RootConsumer," << rootConsumers.size()
-                       << "> __cpphdl_root_consumers{{\n";
-                for(auto [chunk,bits]:rootConsumers)output << "{" << chunk << "," << bits << "ull},\n";
-                output << "}};\nvoid __cpphdl_notify_root(uint32_t first,uint32_t last,uint64_t delta) noexcept {\n"
+                const bool splitRootTable = splitChunks && threads > 1 && rootConsumers.size() >= 4096;
+                const auto size = std::to_string(rootConsumers.size());
+                output << "struct __cpphdl_RootConsumer { uint32_t chunk; uint64_t bits; };\n";
+                std::ofstream rootPart;
+                if (splitRootTable) {
+                    output << "static const std::array<__cpphdl_RootConsumer," << size << "> __cpphdl_root_consumers;\n";
+                    auto modelPath = std::filesystem::path(path);
+                    auto rootPath = modelPath.parent_path() /
+                        (modelPath.stem().string() + ".part.root-consumers.cpp");
+                    rootPart.open(rootPath);
+                    if (!rootPart) throw std::runtime_error("cannot write native root routing table");
+                    rootPart << "#include " << nativeStringLiteral(modelPath.filename().string())
+                             << "\nnamespace cpphdl_native {\n"
+                             << "const std::array<Model::__cpphdl_RootConsumer," << size
+                             << "> Model::__cpphdl_root_consumers{{\n";
+                } else {
+                    output << "inline static constexpr std::array<__cpphdl_RootConsumer," << size
+                           << "> __cpphdl_root_consumers{{\n";
+                }
+                auto& table = splitRootTable ? static_cast<std::ostream&>(rootPart) : output;
+                for(auto [chunk,bits]:rootConsumers)
+                    table << "{" << dirtySlot(chunk) << "," << bits << "ull},\n";
+                table << "}};\n";
+                if (splitRootTable) {
+                    rootPart << "}\n";
+                    rootPart.close();
+                    if (!rootPart) throw std::runtime_error("cannot finish native root routing table");
+                }
+                output << "void __cpphdl_notify_root(uint32_t first,uint32_t last,uint64_t delta) noexcept {\n"
                           "if(!delta) return;\nfor(auto i=first;i<last;++i) {\n"
                           "const auto& consumer=__cpphdl_root_consumers[i];\n"
                           "if(delta & consumer.bits) __cpphdl_dirty[consumer.chunk].pending[0] = __cpphdl_dirty[consumer.chunk].pending[1] = true;\n"
@@ -1337,7 +1383,7 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
                     if(cachedStateTransactions) {
                         for(const auto& group:stateGroups) {
                             if(group.sparseWords.empty())
-                                output << "if(__cpphdl_dirty[" << group.chunk << "].pending[1]) work += " << group.words.size()+group.updates.size() << ";\n";
+                                output << "if(__cpphdl_dirty[" << dirtySlot(group.chunk) << "].pending[1]) work += " << group.words.size()+group.updates.size() << ";\n";
                             else output << "work += std::popcount(__cpphdl_pending_" << group.lane << ".state_payload_dirty" << group.chunk
                                         << " | __cpphdl_pending_" << group.lane << ".state_bank_dirty" << group.chunk << ");\n";
                         }
@@ -1659,8 +1705,8 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
                 }
                 if(memoizeChunks) {
                     if(memoizeDeltas) {
-                        output << "if(!__cpphdl_dirty[" << chunkOf[index] << "].pending[__cpphdl_cache_phase]) return;\n"
-                               << "__cpphdl_dirty[" << chunkOf[index] << "].pending[__cpphdl_cache_phase] = false;\n"
+                        output << "if(!__cpphdl_dirty[" << dirtySlot(chunkOf[index]) << "].pending[__cpphdl_cache_phase]) return;\n"
+                               << "__cpphdl_dirty[" << dirtySlot(chunkOf[index]) << "].pending[__cpphdl_cache_phase] = false;\n"
                                << "__cpphdl_cache_valid = true;\n";
                     } else {
                     std::vector<std::string> sources;
@@ -1728,7 +1774,7 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
                               "void __cpphdl_begin_state_transactions() noexcept {\n"
                               "if(!__cpphdl_last_state_committed) {\n";
                     for(const auto& group:stateGroups) {
-                        if(group.sparseWords.empty())output << "__cpphdl_dirty[" << group.chunk << "].pending[1]=true;\n";
+                        if(group.sparseWords.empty())output << "__cpphdl_dirty[" << dirtySlot(group.chunk) << "].pending[1]=true;\n";
                         else output << pending(group.lane) << ".state_payload_dirty" << group.chunk
                                     << '=' << mask(group.sparseWords.size()) << "ull;\n";
                     }
@@ -1829,8 +1875,8 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
                             output << "tx.enable" << group << " = " << clockEdge(batch.clock,batch.falling) << " && " << assembly(batch.enable) << ";\n"
                                    << "if(tx.enable" << group << ") {\n";
                             if(cachedWriteGroups[group])
-                                output << "if(__cpphdl_dirty[" << transactionChunks[group] << "].pending[1]) {\n"
-                                       << "__cpphdl_dirty[" << transactionChunks[group] << "].pending[1] = false;\n"
+                                output << "if(__cpphdl_dirty[" << dirtySlot(transactionChunks[group]) << "].pending[1]) {\n"
+                                       << "__cpphdl_dirty[" << dirtySlot(transactionChunks[group]) << "].pending[1] = false;\n"
                                        << "tx.invalid_address" << group << " = false;\n";
                             if(commitPayloadGroups[group])output << "tx.payload_pending" << group << "=true;\n";
                             for(auto i:batch.writes) {
@@ -1925,9 +1971,9 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
                                 output << "if(" << (group.alwaysActive?"true":"false");
                                 for(size_t word=0;word<count;++word)output << " || " << key << '[' << word << ']';
                                 for(const auto& reset:group.resets)output << " || " << assembly(reset);
-                                output << ") {\nif(__cpphdl_dirty[" << group.chunk << "].pending[1]";
+                                output << ") {\nif(__cpphdl_dirty[" << dirtySlot(group.chunk) << "].pending[1]";
                                 if(count)output << " || tx.state_keys" << group.chunk << " != " << key;
-                                output << ") {\n__cpphdl_dirty[" << group.chunk << "].pending[1]=false;\n";
+                                output << ") {\n__cpphdl_dirty[" << dirtySlot(group.chunk) << "].pending[1]=false;\n";
                                 if(count)output << "tx.state_keys" << group.chunk << " = " << key << ";\n";
                                 output << "if(" << bankDirty << ") {\n";
                                 for(auto word:group.words)copyStateWord(word);
@@ -1973,7 +2019,7 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
                     if(memoizeDeltas&&parallelRoots&&!writeTracking)output << "model.__cpphdl_mark_roots_lane" << lane << "();\n";
                     for (auto chunk : taskChunks[lane]) {
                         if (!settleChunks[chunk]) output << "if constexpr(Commit) ";
-                        if(guardChunkCalls)output << "if(model.__cpphdl_dirty[" << chunk << "].pending["
+                        if(guardChunkCalls)output << "if(model.__cpphdl_dirty[" << dirtySlot(chunk) << "].pending["
                             << (workOnlyChunks.count(chunk)?"Commit":"true") << "]) ";
                         output << "model.__cpphdl_chunk_" << chunk << "<Commit>();\n";
                     }
@@ -2285,7 +2331,7 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
             if(memoizeDeltas)output << "__cpphdl_mark_roots();\n";
             for (unsigned index = 0; index < chunks; ++index) {
                 if (!settleChunks[index]) output << "if constexpr(Commit) ";
-                if(guardChunkCalls)output << "if(__cpphdl_dirty[" << index << "].pending["
+                if(guardChunkCalls)output << "if(__cpphdl_dirty[" << dirtySlot(index) << "].pending["
                     << (workOnlyChunks.count(index)?"Commit":"true") << "]) ";
                 output << "__cpphdl_chunk_" << index << "<Commit>();\n";
             }
@@ -2317,7 +2363,7 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
         if (stateHelpers) {
             for (size_t batch = 0; batch < stateBatches.size(); ++batch) {
                 if (cachedScalarState) {
-                    auto pending = "__cpphdl_dirty[" + std::to_string(stateGroups[batch].chunk) + "].pending[1]";
+                    auto pending = "__cpphdl_dirty[" + std::to_string(dirtySlot(stateGroups[batch].chunk)) + "].pending[1]";
                     output << "if((__cpphdl_prepared_state[" << batch << "] = " << pending << ")) {\n"
                            << pending << " = false;\n";
                 }

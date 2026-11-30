@@ -10,9 +10,11 @@ double sc_time_stamp() { return 0; }
 int main(int argc, char **argv)
 {
     VerilatedContext context;
+    context.threads(OPENC910_THREADS);
     context.randReset(0);
     context.commandArgs(argc, argv);
     auto model = std::make_unique<Vtop>(&context);
+    if (model->threads() != OPENC910_THREADS) return 2;
     const bool trace = std::getenv("OPENC910_TRACE") != nullptr;
     FILE *trace_file = trace ? std::fopen("retire.log", "w") : nullptr;
     if (trace && !trace_file) return 2;

@@ -8336,6 +8336,28 @@ endmodule
     expectNotContains(h, "(uint64_t)(data_i_in())");
 }
 
+static void testNestedWideMuxKeepsBranchWidth(const char* argv0)
+{
+    const std::string sv = R"sv(
+module nested_wide_mux (
+    input  logic [1:0] select_i,
+    input  logic [511:0] data_i,
+    output wire [127:0] value_o
+);
+    wire [127:0] selected;
+    assign selected[127:0] = select_i[1]
+        ? (select_i[0] ? data_i[511:384] : data_i[383:256])
+        : (select_i[0] ? data_i[255:128] : data_i[127:0]);
+    assign value_o = selected;
+endmodule
+)sv";
+
+    auto h = convertModule(argv0, "nested_wide_mux", sv, "");
+    expectContains(h, "selected_comb = ");
+    expectNotContains(h, "? logic<1>(");
+    expectNotContains(h, ": logic<1>(");
+}
+
 static void testFunctionOutputArgumentIsReference(const char* argv0)
 {
     const std::string sv = R"sv(
@@ -11297,6 +11319,7 @@ int main(int argc, char** argv)
     testGenerateBoundDivisionExpressionIsBalanced(argv[0]);
     testOneBitUnaryNotInConcatAvoidsLogicOperatorNot(argv[0]);
     testWideConditionalLogicBranchDoesNotNarrowToUint64(argv[0]);
+    testNestedWideMuxKeepsBranchWidth(argv[0]);
     testFunctionOutputArgumentIsReference(argv[0]);
     testSequentialDpiOutputArgumentUsesBlockingStorage(argv[0]);
     testScopedPackedConstantConcatKeepsAggregateWidth(argv[0]);

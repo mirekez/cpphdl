@@ -13,6 +13,7 @@ int main(int argc, char **argv)
     struct statvfs fs {};
     if (statvfs(argv[1], &fs)) return 1;
     uint64_t available = uint64_t(fs.f_bavail) * fs.f_frsize;
+#ifdef SYS_quotactl_fd
     const int fd = open(argv[1], O_RDONLY | O_DIRECTORY);
     if (fd < 0) return 1;
     struct dqblk quota {};
@@ -27,5 +28,6 @@ int main(int argc, char **argv)
         }
     }
     close(fd);
+#endif
     std::printf("%llu\n", static_cast<unsigned long long>(available / 1024));
 }

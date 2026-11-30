@@ -40,16 +40,34 @@ CHIPYARD_DISABLE_OPTIONAL_MODULES=1 make_with_sbt_retry \
   make -C sims/verilator CONFIG=RocketConfig verilog -j"$BUILD_JOBS"
 
 step "Build SystemVerilog/Verilator RocketConfig simulator"
-build_simulator RocketConfig
+sim="$CHIPYARD_ROOT/sims/verilator/simulator-chipyard.harness-RocketConfig"
+verilator_options=()
+if [[ -n ${RV64_VERILATOR_BUILD_DIR:-} ]]; then
+  threads=${RV64_THREADS:-1}
+  [[ $threads == 1 || $threads == 4 ]] || { echo 'error: RV64_THREADS must be 1 or 4' >&2; exit 2; }
+  sim="$RV64_VERILATOR_BUILD_DIR/simulator-chipyard.harness-RocketConfig"
+  mkdir -p "$RV64_VERILATOR_BUILD_DIR"
+  verilator_options=("sim=$sim" "model_dir=$RV64_VERILATOR_BUILD_DIR/obj" "VERILATOR_THREADS=$threads"
+    "VERILATOR_OPT_FLAGS=-O2 --x-assign fast --x-initial fast --output-split 10000 --output-split-cfuncs 100"
+    "SIM_OPT_CXXFLAGS=-O2" "OPT_FAST=-O2" "OPT_SLOW=-O2" "OPT_GLOBAL=-O2")
+fi
+build_simulator RocketConfig "${verilator_options[@]}"
+if [[ -n ${RV64_VERILATOR_BUILD_DIR:-} ]]; then
+  grep -Eq "::threads\(\) const[[:space:]]*\{[[:space:]]*return ${threads};" \
+    "$RV64_VERILATOR_BUILD_DIR/obj/VTestDriver.cpp" || {
+    echo "error: Rocket Verilator model did not emit $threads simulation threads" >&2
+    exit 1
+  }
+fi
 
 step "Build RV64 matrix-multiply test for Verilator"
-"$CMAKE_BIN" -S tests -B tests/build -D CMAKE_BUILD_TYPE=Release
-"$CMAKE_BIN" --build tests/build \
+workload_dir=${RV64_WORKLOAD_DIR:-"$CHIPYARD_ROOT/tests/build"}
+"$CMAKE_BIN" -S tests -B "$workload_dir" -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS_RELEASE="-O2 -DNDEBUG"
+"$CMAKE_BIN" --build "$workload_dir" \
   --target rocket64-mmul rocket64-mmul-dump --parallel "$BUILD_JOBS"
 
-sim="sims/verilator/simulator-chipyard.harness-RocketConfig"
-elf="tests/build/rocket64-mmul.riscv"
-dump="tests/build/rocket64-mmul.dump"
+elf="$workload_dir/rocket64-mmul.riscv"
+dump="$workload_dir/rocket64-mmul.dump"
 
 test -x "$sim"
 test -s "$elf"

@@ -613,7 +613,11 @@ build_dramsim2() {
 
 patch_verilator_fcoroutines_if_needed() {
   local config="$1"
+  shift
   local model_dir="$ROOT/sims/verilator/generated-src/chipyard.harness.TestHarness.${config}/chipyard.harness.TestHarness.${config}"
+  if [[ -n ${RV64_VERILATOR_BUILD_DIR:-} ]]; then
+    model_dir="$RV64_VERILATOR_BUILD_DIR/obj"
+  fi
   local mk="$model_dir/VTestDriver.mk"
 
   if [ "${PATCH_VERILATOR_FCOROUTINES:-0}" != "1" ]; then
@@ -632,6 +636,7 @@ patch_verilator_fcoroutines_if_needed() {
     CONFIG="$config" \
     VERILATOR="$VERILATOR_CMD" \
     CFG_CXXFLAGS_COROUTINES= \
+    "$@" \
     "$mk"
 
   perl -0pi -e 's/(^VM_CXXFLAGS =.*?)(?:\s+-fcoroutines)(.*?\n)/$1$2/ms; s/(^CXXFLAGS =.*?)(?:\s+-fcoroutines)(.*?\n)/$1$2/ms; s/\s+-fcoroutines\b//g; s/\s+-DVL_TIME_CONTEXT\b//g' \
@@ -654,9 +659,10 @@ patch_verilator_fcoroutines_if_needed() {
 
 build_simulator() {
   local config="$1"
+  shift
   local build_jobs="${CHIPYARD_BUILD_JOBS:-1}"
   build_dramsim2
-  patch_verilator_fcoroutines_if_needed "$config"
+  patch_verilator_fcoroutines_if_needed "$config" "$@"
 
   make_with_sbt_retry host_build_env env CHIPYARD_DISABLE_OPTIONAL_MODULES=1 \
     make -C sims/verilator \
@@ -665,6 +671,7 @@ build_simulator() {
     CXX="$HOST_CXX" \
     LINK="$HOST_CXX" \
     EXTRA_SIM_LDFLAGS="-static-libstdc++ -static-libgcc -no-pie -Wl,--allow-multiple-definition -Wl,--start-group -lriscv -lfdt -lsoftfloat -ldisasm -Wl,--end-group -ldl" \
+    "$@" \
     -j"$build_jobs"
 }
 

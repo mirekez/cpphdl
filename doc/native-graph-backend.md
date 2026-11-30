@@ -438,7 +438,11 @@ External modules become explicit host input/output boundaries.
 The partition linker enables guarded delta memoization, cached next-state
 words, and register write tracking by default. Use `--no-memoize-deltas` for
 an uncached build. Mutable RAM remains externally writable, with read caches
-invalidated at evaluation time. [Register write tracking](#register-write-tracking)
+invalidated at evaluation time. Harnesses that access the graph through ports
+can pass `--owned-memories` to invalidate read caches on generated RAM writes.
+If code writes directly to an owned RAM array, it must call
+`__cpphdl_invalidate_memories()` before the next evaluation.
+[Register write tracking](#register-write-tracking)
 describes explicit invalidation after direct debug writes to register storage.
 
 The `.graph` extraction output is a compact serialized graph with resolved
@@ -2512,6 +2516,10 @@ Delta-memoized native models track internally generated register writes by
 default. A changed register word notifies only the chunks consuming its changed
 bits. Output-only settling no longer scans register snapshots, and independent
 lanes do not keep duplicate snapshots of shared registers.
+
+Dirty flags are packed within each evaluation lane. Parallel lanes start on
+separate cache lines so concurrent updates stay local to each lane. Large
+register-to-chunk routing tables in split builds have one out-of-line copy.
 
 Workers record affected chunks in lane-local dirty bitmaps while calculating
 inactive state. After validation succeeds, the caller commits state and merges

@@ -1,68 +1,97 @@
 # OpenC910 conversion and execution comparison
 
-This fixture is under qualification. Do not use timings from a failed build or
-validation as performance results. `.compare.sh` prints execution times only
-after checksum, retirement-trace and cycle-count checks pass.
+This benchmark compares native C++HDL graph simulation with Verilator on the
+same OpenC910 integer matrix multiplication workload. `.compare.sh` reports
+validated timings for one and four simulation threads, with speedup measured
+against Verilator at the same thread count.
 
 The source is [XUANTIE-RV/openc910](https://github.com/XUANTIE-RV/openc910), pinned
 to `b91c90914c19f114d35c8f6b73408eb241ed847c`. The upstream `smart_run` SoC holds
-hart 1 in reset. Its physical RTL still contains two cores; the workload runs on
-one active core in both flows.
+hart 1 in reset. The RTL contains two cores, and one runs the workload in both
+flows.
 
 The workload is the unchanged `../cva6/matrix_multiply_large.cpp`, compiled for
-RV64 with `MATRIX_SIZE=32` and `MATRIX_REPEATS=1`. Both executables load the same
-image. The expected line is:
+RV64 with `MATRIX_SIZE=32` and `MATRIX_REPEATS=1`. Every simulator loads the same
+image. A successful run prints the expected checksum.
 
 ```
 CVA6_MMUL size=32 repeats=1 macs=32768 checksum=0xd687fdc5
 ```
 
-Run from this directory:
+Build `cpphdl` and set up the repository's pinned Slang checkout before running
+the benchmark. Conversion builds `hdlcpp` from this checkout in the benchmark's
+work directory. Set `HDLCPP` to select a prebuilt converter.
+[Repository build instructions](../../../README.md#enable-hdlcpp-build)
+
+On Linux, the benchmark uses Git, Bash 5, CMake 3.28 or newer, GNU make, GNU awk,
+coreutils, util-linux
+(`flock`, `taskset`, `setsid`), Verilator 5, and an RV64-capable GNU toolchain
+with GCC, G++ and objcopy. Use Clang matching the Clang libraries linked into
+`cpphdl` so it can load the native frontend's precompiled headers.
+
+Run the benchmark from this directory.
 
 ```bash
 ./.build_openc910.sh
 ./.compare.sh
 ```
 
-The preparation script downloads a sparse checkout and builds the bare-metal
-image. `.compare.sh` builds and runs original Verilator with one and four
-threads, converts the RTL with HDLCPP, then builds/runs native graph with one
-and four threads, optimize-combs, and default C++HDL. Individual `.build_*` and
-`.run_*` scripts perform those stages separately. Run original Verilator first
-to establish the validation trace for subsequent backends.
+The preparation script clones the pinned upstream source into `./openc910`
+and builds the bare-metal image. `.compare.sh` builds and runs both Verilator
+models, converts the RTL with HDLCPP, and builds and runs both native graph
+models. The results are saved to `build/comparison.tsv`. Individual
+`.build_*` and `.run_*` scripts can also run each stage, including the separate
+default C++HDL and optimize-combs backends. For individual runs, establish the
+validation trace with `.run_openc910_verilator.sh` first and run
+`.build_openc910_hdlcpp.sh` before building the C++HDL models.
 
-Builds, generated sources, binaries and logs go to
-`OPENC910_WORK_ROOT=/tmp/openc910-bash-$UID`. The scripts cap each stage's total
-process-group resident memory at the machine's full physical RAM, without a
-free-memory reserve or virtual-address-space cap. They also monitor writable
-space, including the current user's tmpfs quota. Compilation is
-serial; HDLCPP converts up to two independent modules concurrently and publishes
-their metadata before converting parents. Verilator intermediates are removed
+Native graph builds use delta memoization to skip chunks whose dependencies
+stay unchanged. Use `OPENC910_MEMOIZE_DELTAS=0 ./.compare.sh` for uncached
+baseline timings. To rebuild and measure only the one-thread native model
+using an existing validated Verilator reference, run
+`./.build_openc910_cpphdl-native-graph.sh` followed by
+`./.run_openc910_cpphdl-native-graph.sh`.
+
+Builds, generated sources, binaries and logs go to `./build` by default. Set
+`OPENC910_WORK_ROOT` to put them on another filesystem. The scripts monitor
+process-group resident memory and writable space, including the current user's
+tmpfs quota when available. Set `OPENC910_JOBS` to control parallel compilation
+and conversion jobs (default two). HDLCPP publishes metadata for each completed
+level before converting parent modules. Verilator intermediates are removed
 after successful validation.
 
 Native lowering uses a precompiled-header cache assembled one dependency level
 at a time, then releases it after serializing the hardware graph. This bounds
 Clang's parsing memory and frees temporary space for native compilation. Both
 thread counts share the checked hardware graph and use C++HDL's standard emitter
-to generate their respective schedules. The first native build includes header
+to generate their respective schedules. The four-thread build enables
+`FIX_SYNCHRO_STALLING_LOCK` for the native executor's libstdc++ wakeup workaround.
+The first native build includes header
 preparation and frontend lowering in its build time; later native builds reuse
 the graph if the converter output, model wrapper, compilers and library headers
 are unchanged. Delete `stamps/native-frontend` to force a fresh native frontend
 measurement. All caches can be deleted with the rest of the work root.
 
-The defaults use `~/cpphdl/.conda/bin/clang++`, `~/cpphdl/build/cpphdl`,
-`~/cpphdl/hdlcpp/build/hdlcpp`, `~/cva6/tools/verilator-new/bin/verilator`, and
-`~/riscv/bin/riscv32-unknown-elf-*` (this compiler also supports RV64). Override
-with `CPPHDL_CXX`, `CPPHDL`, `HDLCPP`, `VERILATOR`, and `OPENC910_CROSS`.
-`OPENC910_CPU` defaults to CPU 2; `OPENC910_CPUS4` defaults to CPUs 2–5.
+The scripts discover `cpphdl` in the repository's build directories or on
+`PATH`. For a checkout without the pinned Slang sources, they can also discover
+a prebuilt `hdlcpp` in those locations. They prefer the repository's Conda Clang
+when present and look for Verilator on `PATH` or in that Conda environment. The RISC-V toolchain search
+checks `PATH` for `riscv64-unknown-elf-`, `riscv64-linux-gnu-` and
+`riscv32-unknown-elf-`, then checks `~/riscv/bin` for the bare-metal toolchains.
+Set `CPPHDL_CXX`, `CPPHDL`, `HDLCPP`, `VERILATOR` or `OPENC910_CROSS` to
+override discovery. Set `OPENC910_CPU` or `OPENC910_CPUS4` to override the
+default affinity. The default selects up to one or four CPUs from the current
+process's affinity mask and prefers distinct physical cores.
 
 The original testbench is copied with retirement observation ports and explicit
 initial values for its two watchdog counters. Without those initial values,
 zero initialization triggers its no-retirement watchdog at cycle 1, before the
-first reset. No processor RTL is replaced. `model_top.h` exposes the converted
-SoC's signals; `run_cpphdl.cpp` supplies the host-side memory load, reset sequence,
-console and success monitor. The conversion emits ordinary C++ before any
-C++HDL optimization.
+first reset. Both backends use the pinned processor RTL. `model_top.h` exposes
+the converted SoC's signals. `run_cpphdl.cpp` supplies the host-side memory
+load, reset sequence, console and success monitor. The HDLCPP conversion reads
+the APB base definition from the same testbench used by Verilator. In its source
+copies it renames the `clk_en` data ports to `cycle_enable` to keep them out of
+HDLCPP's implicit clock handling.
 
 The upstream bench leaves GPIO pads externally undriven. Conversion explicitly
 marks those three hierarchy ports with `HDLCPP_OUTPUT_ONLY_INOUTS`, preserving
