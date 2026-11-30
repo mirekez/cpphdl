@@ -1,0 +1,18 @@
+diff --git a/build.sc b/build.sc
+--- a/build.sc
++++ b/build.sc
+@@ -258,4 +258,6 @@
++  def javaHeap = T.input { T.env.getOrElse("XIANGSHAN_JAVA_HEAP", "40G") }
++
+   override def forkArgs = Seq(
+-      "-Xmx" + sys.env.getOrElse("XIANGSHAN_JAVA_HEAP", "40G"),
++      "-Xmx" + javaHeap(),
+       "-Xss32m", "-XX:ActiveProcessorCount=4"
+     )
+@@ -323,5 +325,5 @@
+   object test extends SbtTests with TestModule.ScalaTest {
+     override def forkArgs = Seq(
+-      "-Xmx" + sys.env.getOrElse("XIANGSHAN_JAVA_HEAP", "40G"),
++      "-Xmx" + javaHeap(),
+       "-Xss32m", "-XX:ActiveProcessorCount=4"
+     )

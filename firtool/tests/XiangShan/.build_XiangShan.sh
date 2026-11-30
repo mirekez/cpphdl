@@ -31,9 +31,19 @@ positive_integer XIANGSHAN_BUILD_JOBS "$xs_jobs"
 positive_integer CPPHDL_BUILD_JOBS "$cpphdl_jobs"
 positive_integer CPPHDL_FIRTOOL_JOBS "$firtool_jobs"
 if [[ -n "${JAVA_HOME:-}" ]]; then
+  [[ -x "$JAVA_HOME/bin/java" ]] || die "JAVA_HOME must point to a JDK 17 installation"
   export PATH="$JAVA_HOME/bin:$PATH"
 fi
-need git make cmake curl python3 flock time java
+need java
+java_version=$(java -version 2>&1) || die "could not run java -version"
+if [[ ! $java_version =~ version[[:space:]]\"(([0-9]+)[^\"]*)\" ]]; then
+  die "could not read the Java version. XiangShan requires Java 17 or newer."
+fi
+java_major=${BASH_REMATCH[2]}
+if ((java_major < 17)); then
+  die "XiangShan requires Java 17 or newer, but found Java ${BASH_REMATCH[1]}"
+fi
+need git make cmake curl python3 flock time
 for mode in "${backends[@]}"; do
   case "$mode" in
     verilator) need verilator ;;
@@ -84,7 +94,12 @@ git -C "$xs_root/rocket-chip" submodule update --init --depth 1 cde hardfloat
 git -C "$xs_root/openLLC" submodule update --init --depth 1 openNCB
 
 # The local benchmark builds its own image and runs without an ISA reference.
-apply_once "$xs_root" "$test_root/xiangshan_cpphdl.patch"
+heap_patch="$test_root/xiangshan_java_heap.patch"
+# The heap patch also applies to checkouts that already have the original patch.
+if ! git -C "$xs_root" apply --reverse --check "$heap_patch" 2>/dev/null; then
+  apply_once "$xs_root" "$test_root/xiangshan_cpphdl.patch"
+  apply_once "$xs_root" "$heap_patch"
+fi
 
 if ! command -v mill >/dev/null; then
   mill_version=$(<"$xs_root/.mill-version")
@@ -101,13 +116,20 @@ fi
 export COURSIER_REPOSITORIES=${COURSIER_REPOSITORIES:-https://repo.maven.apache.org/maven2}
 export NOOP_HOME="$xs_root"
 export JAVA_TOOL_OPTIONS=${JAVA_TOOL_OPTIONS:--Xmx3g -XX:ActiveProcessorCount=4}
-export XIANGSHAN_JAVA_HEAP=${XIANGSHAN_JAVA_HEAP:-7G}
+export XIANGSHAN_JAVA_HEAP=${XIANGSHAN_JAVA_HEAP:-9G}
 
 xs_make=(make -C "$xs_root" -j"$xs_jobs" CONFIG=MinimalConfig NUM_CORES=1
   XIANGSHAN_BASIC_DIFF=1 DISABLE_PERF=1 DISABLE_ALWAYSDB=1 WITH_CHISELDB=0 WITH_CONSTANTIN=0
   IMAGE_GZ_COMPRESS=0 NO_ZSTD_COMPRESSION=1)
-printf '\n==> Elaborate XiangShan MinimalConfig to FIRRTL\n'
-"${xs_make[@]}" sim-firrtl 2>&1 | tee "$build_root/elaboration.log"
+elaboration_log="$build_root/elaboration.log"
+printf '\n==> Elaborate XiangShan MinimalConfig to FIRRTL (Java %s, heap %s)\n' \
+  "$java_major" "$XIANGSHAN_JAVA_HEAP"
+if ! "${xs_make[@]}" sim-firrtl 2>&1 | tee "$elaboration_log"; then
+  if grep -Eq 'java\.lang\.OutOfMemoryError: (GC overhead limit exceeded|Java heap space)' "$elaboration_log"; then
+    die "XiangShan elaboration exhausted the $XIANGSHAN_JAVA_HEAP Java heap. Increase XIANGSHAN_JAVA_HEAP if more memory is available. See $elaboration_log"
+  fi
+  die "XiangShan elaboration failed. See $elaboration_log"
+fi
 fir="$xs_root/build/rtl/SimTop.fir"
 [[ -s "$fir" ]] || die "upstream elaboration did not produce $fir"
 

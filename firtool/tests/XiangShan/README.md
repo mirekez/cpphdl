@@ -59,6 +59,7 @@ and runtime library. The simulator binaries are under `build/o2/`.
 
 The build requires Linux, Git, curl, GNU Make and time, CMake, Python 3, Java 17,
 Verilator 5, a C++23 host compiler, and an RV64 bare-metal GCC with binutils.
+Set `JAVA_HOME` to a JDK 17 installation if your default Java is older.
 Set `CROSS_COMPILE` to a toolchain prefix including the trailing hyphen when
 using a prefix other than `riscv64-unknown-elf-`. The installer fetches the
 pinned XiangShan source and submodules into `XiangShan/` and downloads the
@@ -79,7 +80,9 @@ UART, and trap interfaces.
 - `XIANGSHAN_BUILD_JOBS`, `CPPHDL_BUILD_JOBS`, `CPPHDL_FIRTOOL_JOBS`, and
   `CPPHDL_GRAPH_JOBS` control build parallelism and default to one.
 - `XIANGSHAN_JAVA_HEAP` controls the Chisel elaborator heap and defaults to
-  `7G`. Scala compilation and simulator generation also need host memory.
+  `9G`. The Mill JVM and simulator generation also need host memory. If
+  elaboration runs out of heap and your machine has spare RAM, rerun with
+  `XIANGSHAN_JAVA_HEAP=12G ./.build_XiangShan.sh`.
 - `CXX` selects the host compiler for both Verilator and C++HDL.
 - `CPPHDL_OPTIMIZE_THREADS` selects execution threads for the optimized
   backends. The default is one.
