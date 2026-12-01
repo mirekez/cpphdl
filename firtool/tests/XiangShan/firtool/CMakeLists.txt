@@ -19,7 +19,12 @@ target_link_libraries(firtool-cpphdl PRIVATE
   CIRCTExportVerilog CIRCTImportFIRFile CIRCTFIRRTLTransforms CIRCTHWTransforms
   CIRCTOMTransforms CIRCTSeq CIRCTSim CIRCTSVTransforms CIRCTTransforms
   CIRCTFirtool CIRCTTargetDebugInfo MLIRBytecodeReader MLIRBytecodeWriter
-  MLIRParser MLIRSupport MLIRIR MLIROptLib MLIRFuncDialect MLIRTransforms)
+  MLIRParser MLIRSupport MLIRIR MLIROptLib MLIRFuncDialect MLIRTransforms LLVMSupport)
+if(LLVM_ENABLE_ZLIB)
+  # The Conda linker may not find LLVM's zlib dependency in its sysroot.
+  find_package(ZLIB REQUIRED)
+  target_link_libraries(firtool-cpphdl PRIVATE ZLIB::ZLIB)
+endif()
 if(NOT LLVM_ENABLE_RTTI)
   target_compile_options(firtool-cpphdl PRIVATE -fno-rtti)
 endif()
