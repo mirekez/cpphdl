@@ -15,12 +15,12 @@ Build and smoke-test the default simulators from this directory.
 ./.build_XiangShan.sh --run-tests
 ```
 
-The default command builds Verilator and plain C++HDL. To include the optimized
-comb schedule and the native graph, first build the main repository's `cpphdl`
-tool, then select all backends.
+The default command builds Verilator and plain C++HDL. Select all backends to
+include the optimized comb schedule and the native graph. Those backends update
+the repository's `cpphdl` tool before lowering. Set `CPPHDL_TOOL` to use an
+already built executable.
 
 ```sh
-cmake --build ../../../build --target cpphdl --parallel 2
 ./.build_XiangShan.sh all --run-tests
 ```
 
@@ -53,12 +53,15 @@ simulators.
 
 The RV64 workload and every simulator backend compile with `-O2`. Verilator
 uses `-O2` for RTL translation and for the fast model code, slow model code,
-and runtime library. The simulator binaries are under `build/o2/`.
+and runtime library. The simulator binaries are under `build/o2/` and link
+the C++ standard library and GCC runtime statically. The comparison relinks
+or rebuilds cached simulators that use the shared C++ runtime.
 
 ## Tools and artifacts
 
 The build requires Linux, Git, curl, GNU Make and time, CMake, Python 3, Java 17,
-Verilator 5, a C++23 host compiler, and an RV64 bare-metal GCC with binutils.
+Verilator 5, a C++23 host compiler with static C++ runtime archives, host
+binutils, and an RV64 bare-metal GCC with binutils.
 Set `JAVA_HOME` to a JDK 17 installation if your default Java is older.
 Set `CROSS_COMPILE` to a toolchain prefix including the trailing hyphen when
 using a prefix other than `riscv64-unknown-elf-`. The installer fetches the

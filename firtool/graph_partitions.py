@@ -245,10 +245,15 @@ def main():
         command = [str(args.cpphdl.resolve()), '--lower-cpp-graph', str(seed), str(graph),
                    'cpphdl_top', '--', '-std=c++23', '-I' + str(directory),
                    '-I' + str(source), '-I' + str(args.include.resolve())]
-        with (directory / 'lower.log').open('w') as log:
+        log_path = directory / 'lower.log'
+        with log_path.open('w') as log:
             result = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT)
         if result.returncode:
-            raise RuntimeError(f'{name} extraction failed ({result.returncode}): {directory / "lower.log"}')
+            with log_path.open(errors='replace') as log:
+                diagnostic = next((line.strip()[:500] for line in log
+                                   if re.search(r'error:|not found|nesting limit', line, re.IGNORECASE)), '')
+            message = f'{name} extraction failed ({result.returncode}): {log_path}'
+            raise RuntimeError(f'{message}\n{diagnostic}' if diagnostic else message)
         stamp.write_text(fingerprint)
         print(f'  {name}: {graph.stat().st_size} bytes', flush=True)
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:

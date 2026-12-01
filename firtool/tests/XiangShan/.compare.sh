@@ -9,6 +9,7 @@ comparison_check_cycles=1
 export XIANGSHAN_WORKLOAD=${XIANGSHAN_WORKLOAD:-full}
 
 comparison_setup() {
+  need readelf
   select_workload "$XIANGSHAN_WORKLOAD"
   comparison_title="XiangShan RV64 matrix workload ($workload_dimensions)"
   comparison_signature="$expected"
@@ -20,7 +21,7 @@ comparison_setup() {
 comparison_has_build() (
   export XIANGSHAN_THREADS=$2
   source "$test_root/.XiangShan-common.sh"
-  [[ -x $(simulator_path "$1") ]] || exit 1
+  has_static_cxx_runtime "$(simulator_path "$1")" || exit 1
   if [[ $1 == verilator ]]; then
     grep -Eq "::threads\(\) const[[:space:]]*\{[[:space:]]*return ${sim_threads};" \
       "$optimized_root/verilator/obj/VSimTop.cpp"

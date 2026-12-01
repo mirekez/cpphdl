@@ -43,7 +43,7 @@ java_major=${BASH_REMATCH[2]}
 if ((java_major < 17)); then
   die "XiangShan requires Java 17 or newer, but found Java ${BASH_REMATCH[1]}"
 fi
-need git make cmake curl python3 flock time
+need git make cmake curl python3 flock time readelf
 if [[ -z ${CXX:-} ]]; then
   if command -v clang++ >/dev/null; then
     CXX=clang++
@@ -60,7 +60,7 @@ export CXX
 for mode in "${backends[@]}"; do
   case "$mode" in
     verilator) need verilator ;;
-    optimize-combs|native-graph) [[ -x "$cpphdl_tool" ]] || die "build the C++HDL tool or set CPPHDL_TOOL" ;;
+    optimize-combs|native-graph) [[ -z ${CPPHDL_TOOL:-} || -x "$cpphdl_tool" ]] || die "CPPHDL_TOOL is not executable" ;;
   esac
 done
 
@@ -193,7 +193,20 @@ generate_cpphdl() {
 
 generated="$build_root/generated"
 model_ready=0
+cpphdl_ready=0
 for mode in "${backends[@]}"; do
+  if [[ $mode == optimize-combs || $mode == native-graph ]] && (( ! cpphdl_ready )); then
+    if [[ -z ${CPPHDL_TOOL:-} ]]; then
+      printf '\n==> Build the repository C++HDL tool\n'
+      tool_build="$cpphdl_root/build"
+      if [[ ! -f "$tool_build/CMakeCache.txt" ]]; then
+        cmake -S "$cpphdl_root" -B "$tool_build" -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCPPHDL_BUILD_LIB_TESTS=OFF
+      fi
+      cmake --build "$tool_build" --target cpphdl --parallel "$cpphdl_jobs"
+    fi
+    [[ -x "$cpphdl_tool" ]] || die "missing C++HDL tool at $cpphdl_tool"
+    cpphdl_ready=1
+  fi
   case "$mode" in
     verilator)
       difftest_root="$xs_root/difftest"
@@ -211,9 +224,9 @@ for mode in "${backends[@]}"; do
       verilator_dir="$optimized_root/verilator"
       mkdir -p "$verilator_dir"
       compiler_stamp="$verilator_dir/compiler"
+      obj_dir="$verilator_dir/obj"
       if [[ ! -f "$compiler_stamp" || $(<"$compiler_stamp") != "$CXX" ]]; then
         # GNU Make does not track compiler changes. Keep the generated RTL and C++.
-        obj_dir="$verilator_dir/obj"
         if [[ -d "$obj_dir" ]]; then
           rm -f -- "$obj_dir"/*.o "$obj_dir"/*.a "$obj_dir"/*.gch "$obj_dir"/*.pch
           if [[ -f "$obj_dir/VSimTop.mk" ]]; then
@@ -221,10 +234,16 @@ for mode in "${backends[@]}"; do
           fi
         fi
         printf '%s\n' "$CXX" > "$compiler_stamp"
+      elif ! has_static_cxx_runtime "$verilator_dir/emu"; then
+        # Make the outer and inner rules relink a previous emulator from its objects.
+        for dependency in "$obj_dir/VSimTop.mk" "$obj_dir/VSimTop__ALL.a"; do
+          if [[ -f "$dependency" ]]; then touch "$dependency"; fi
+        done
       fi
       printf '\n==> Build the upstream XiangShan Verilator emulator with %s -O2\n' "$CXX"
       "${xs_make[@]}" emu EMU="$verilator_dir/emu" EMU_DIR="$verilator_dir/obj" EMU_THREADS="$sim_threads" \
         EMU_OPTIMIZE=-O2 OPT_FAST=-O2 OPT_SLOW=-O2 OPT_GLOBAL=-O2 CXX="$CXX" LINK="$CXX" \
+        'USER_LDFLAGS=-static-libstdc++ -static-libgcc' \
         2>&1 | tee "$build_root/verilator-build.log"
       ;;
     *)
@@ -236,7 +255,7 @@ for mode in "${backends[@]}"; do
       "$test_root/.build_XiangShan_cpphdl-common.sh" "$mode" "$generated"
       ;;
   esac
-  [[ -x $(simulator_path "$mode") ]] || die "missing simulator for $mode"
+  has_static_cxx_runtime "$(simulator_path "$mode")" || die "$mode simulator lacks a static C++ runtime"
 done
 
 if ((run_tests)); then

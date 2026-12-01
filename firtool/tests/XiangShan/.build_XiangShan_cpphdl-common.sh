@@ -40,18 +40,24 @@ case "$mode" in
     esac
     cxx=${CPPHDL_GRAPH_CXX:-${CXX:-c++}}
     printf '\n==> Lower XiangShan C++HDL modules to native graph partitions\n'
-    python3 "$firtool_root/graph_partitions.py" --top SimTop \
-      --source "$generated" --output "$partitions" --cpphdl "$cpphdl_tool" \
-      --include "$cpphdl_include" --jobs "$jobs" 2>&1 | tee "$mode_root/partitions.log"
+    (
+      stack=$(ulimit -S -s)
+      if [[ $stack != unlimited ]] && (( stack < 32768 )); then
+        ulimit -S -s 32768 2>/dev/null || ulimit -S -s "$(ulimit -H -s)"
+      fi
+      python3 "$firtool_root/graph_partitions.py" --top SimTop \
+        --source "$generated" --output "$partitions" --cpphdl "$cpphdl_tool" \
+        --include "$cpphdl_include" --jobs "$jobs"
+    ) 2>&1 | tee "$mode_root/partitions.log"
     if [[ "$sources" != "$partitions" ]]; then
       mkdir -p "$sources"
       cp "$partitions/hosts.json" "$sources/hosts.json"
     fi
     linker="$mode_root/graph-link"
-    if [[ ! -x "$linker" || "$cpphdl_root/tools/cpphdl-graph-link.cpp" -nt "$linker" ||
+    if ! has_static_cxx_runtime "$linker" || [[ "$cpphdl_root/tools/cpphdl-graph-link.cpp" -nt "$linker" ||
           "$cpphdl_include/cpphdl_graph.h" -nt "$linker" ||
           "$cpphdl_include/cpphdl_graph_native.h" -nt "$linker" ]]; then
-      "$cxx" -std=c++23 -O2 -I"$cpphdl_include" \
+      "$cxx" -std=c++23 -O2 -static-libstdc++ -static-libgcc -I"$cpphdl_include" \
         "$cpphdl_root/tools/cpphdl-graph-link.cpp" -o "$linker"
     fi
     # Bound each translation unit of the full-chip model independently.

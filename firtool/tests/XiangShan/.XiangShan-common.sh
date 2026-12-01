@@ -35,6 +35,14 @@ positive_integer() {
   [[ $2 =~ ^[1-9][0-9]*$ ]] || die "$1 must be a positive integer"
 }
 
+has_static_cxx_runtime() {
+  local dynamic
+  [[ -x "$1" ]] || return 1
+  dynamic=$(LC_ALL=C readelf -d "$1" 2>/dev/null) || return 1
+  [[ $dynamic != *'Shared library: [libstdc++.so.'* &&
+     $dynamic != *'Shared library: [libgcc_s.so.'* ]]
+}
+
 select_workload() {
   case "$1" in
     short)

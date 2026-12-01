@@ -11,6 +11,7 @@ target_link_libraries(cpphdl-XiangShan-sim PRIVATE Threads::Threads)
 target_include_directories(cpphdl-XiangShan-sim PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}" "${CPPHDL_INCLUDE_DIR}" "${GENERATED_DIR}")
 target_compile_options(cpphdl-XiangShan-sim PRIVATE -O2 -fno-strict-aliasing)
+target_link_options(cpphdl-XiangShan-sim PRIVATE -static-libstdc++ -static-libgcc)
 
 if(BACKEND STREQUAL "native-graph")
   file(STRINGS "${BACKEND_SOURCE_DIR}/host-sources.txt" host_sources)
