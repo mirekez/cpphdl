@@ -44,6 +44,19 @@ if ((java_major < 17)); then
   die "XiangShan requires Java 17 or newer, but found Java ${BASH_REMATCH[1]}"
 fi
 need git make cmake curl python3 flock time
+if [[ -z ${CXX:-} ]]; then
+  if command -v clang++ >/dev/null; then
+    CXX=clang++
+  elif [[ -x "$cpphdl_root/.conda/bin/clang++" ]]; then
+    CXX="$cpphdl_root/.conda/bin/clang++"
+  else
+    CXX=c++
+  fi
+fi
+compiler=$(command -v "$CXX") || die "C++ compiler not found: $CXX"
+# Keep the driver name, since clang and clang++ can point to the same binary.
+CXX=$(realpath -s "$compiler")
+export CXX
 for mode in "${backends[@]}"; do
   case "$mode" in
     verilator) need verilator ;;
@@ -55,6 +68,8 @@ mkdir -p "$build_root/tools" "$build_root/workload"
 exec {build_lock}>"$build_root/build.lock"
 flock "$build_lock"
 
+printf '\n==> Build jobs (XiangShan and Mill %s, C++HDL %s, exporter %s, graph partitions %s), simulation threads %s\n' \
+  "$xs_jobs" "$cpphdl_jobs" "$firtool_jobs" "${CPPHDL_GRAPH_JOBS:-1}" "$sim_threads"
 "$test_root/.build_XiangShan_workload.sh"
 
 fetch_pinned() {
@@ -100,6 +115,7 @@ if ! git -C "$xs_root" apply --reverse --check "$heap_patch" 2>/dev/null; then
   apply_once "$xs_root" "$test_root/xiangshan_cpphdl.patch"
   apply_once "$xs_root" "$heap_patch"
 fi
+apply_once "$xs_root" "$test_root/xiangshan_build_jobs.patch"
 
 if ! command -v mill >/dev/null; then
   mill_version=$(<"$xs_root/.mill-version")
@@ -119,6 +135,7 @@ export JAVA_TOOL_OPTIONS=${JAVA_TOOL_OPTIONS:--Xmx3g -XX:ActiveProcessorCount=4}
 export XIANGSHAN_JAVA_HEAP=${XIANGSHAN_JAVA_HEAP:-9G}
 
 xs_make=(make -C "$xs_root" -j"$xs_jobs" CONFIG=MinimalConfig NUM_CORES=1
+  XIANGSHAN_BUILD_JOBS="$xs_jobs"
   XIANGSHAN_BASIC_DIFF=1 DISABLE_PERF=1 DISABLE_ALWAYSDB=1 WITH_CHISELDB=0 WITH_CONSTANTIN=0
   IMAGE_GZ_COMPRESS=0 NO_ZSTD_COMPRESSION=1)
 elaboration_log="$build_root/elaboration.log"
@@ -161,7 +178,7 @@ generate_cpphdl() {
   printf '\n==> Export the XiangShan SimTop FIRRTL to C++HDL\n'
   local stage
   stage=$(mktemp -d "$build_root/generated.XXXXXX")
-  if ! "$exporter" --split-cpphdl --disable-annotation-unknown -O=release \
+  if ! "$exporter" --split-cpphdl --disable-annotation-unknown --mlir-disable-threading -O=release \
       -o="$stage" "$fir" 2>&1 | tee "$build_root/export.log"; then
     rm -rf -- "$stage"
     die "XiangShan C++HDL export failed (see $build_root/export.log)"
@@ -193,9 +210,21 @@ for mode in "${backends[@]}"; do
       export XIANGSHAN_FIRTOOL=$(realpath "$stock_firtool")
       verilator_dir="$optimized_root/verilator"
       mkdir -p "$verilator_dir"
-      printf '\n==> Build the upstream XiangShan Verilator emulator with -O2\n'
+      compiler_stamp="$verilator_dir/compiler"
+      if [[ ! -f "$compiler_stamp" || $(<"$compiler_stamp") != "$CXX" ]]; then
+        # GNU Make does not track compiler changes. Keep the generated RTL and C++.
+        obj_dir="$verilator_dir/obj"
+        if [[ -d "$obj_dir" ]]; then
+          rm -f -- "$obj_dir"/*.o "$obj_dir"/*.a "$obj_dir"/*.gch "$obj_dir"/*.pch
+          if [[ -f "$obj_dir/VSimTop.mk" ]]; then
+            touch "$obj_dir/VSimTop.mk"
+          fi
+        fi
+        printf '%s\n' "$CXX" > "$compiler_stamp"
+      fi
+      printf '\n==> Build the upstream XiangShan Verilator emulator with %s -O2\n' "$CXX"
       "${xs_make[@]}" emu EMU="$verilator_dir/emu" EMU_DIR="$verilator_dir/obj" EMU_THREADS="$sim_threads" \
-        EMU_OPTIMIZE=-O2 OPT_FAST=-O2 OPT_SLOW=-O2 OPT_GLOBAL=-O2 CXX="${CXX:-c++}" \
+        EMU_OPTIMIZE=-O2 OPT_FAST=-O2 OPT_SLOW=-O2 OPT_GLOBAL=-O2 CXX="$CXX" LINK="$CXX" \
         2>&1 | tee "$build_root/verilator-build.log"
       ;;
     *)

@@ -78,12 +78,17 @@ simulation RAM. The C++HDL runtime implements the simulator's flash, memory,
 UART, and trap interfaces.
 
 - `XIANGSHAN_BUILD_JOBS`, `CPPHDL_BUILD_JOBS`, `CPPHDL_FIRTOOL_JOBS`, and
-  `CPPHDL_GRAPH_JOBS` control build parallelism and default to one.
+  `CPPHDL_GRAPH_JOBS` default to one. They control the local XiangShan Make
+  and Mill builds, the C++HDL simulator compile, the firtool exporter compile,
+  and native graph partitioning, respectively. FIRRTL lowering and export use
+  serial MLIR passes. `XIANGSHAN_THREADS` separately selects simulator threads.
 - `XIANGSHAN_JAVA_HEAP` controls the Chisel elaborator heap and defaults to
   `9G`. The Mill JVM and simulator generation also need host memory. If
   elaboration runs out of heap and your machine has spare RAM, rerun with
   `XIANGSHAN_JAVA_HEAP=12G ./.build_XiangShan.sh`.
-- `CXX` selects the host compiler for both Verilator and C++HDL.
+- The build prefers `clang++` on `PATH` or in the repository's `.conda/bin`
+  directory for both Verilator and C++HDL. GCC can use substantially more
+  memory on large generated files. Set `CXX` to select another compiler.
 - `CPPHDL_OPTIMIZE_THREADS` selects execution threads for the optimized
   backends. The default is one.
 - The native graph uses delta memoization and invalidates its internal RAM

@@ -66,9 +66,24 @@ case "$mode" in
   *) die "unknown C++HDL backend: $mode" ;;
 esac
 
-printf '\n==> Compile the %s XiangShan simulator with -O2\n' "$mode"
+cxx=${CXX:-c++}
+cache="$mode_root/CMakeCache.txt"
+generator=()
+build_options=()
+if [[ -f "$cache" ]]; then
+  cached_cxx=$(sed -n 's/^CMAKE_CXX_COMPILER:[^=]*=//p' "$cache")
+  if [[ -n "$cached_cxx" && "$cached_cxx" != "$cxx" ]]; then
+    generator=(-G "$(sed -n 's/^CMAKE_GENERATOR:INTERNAL=//p' "$cache")")
+    # Reconfigure explicitly so CMake keeps the backend and generated source paths.
+    rm -- "$cache"
+    build_options=(--clean-first)
+  fi
+fi
+printf '\n==> Compile the %s XiangShan simulator with %s -O2\n' "$mode" "$cxx"
 cmake -S "$test_root/runtime" -B "$mode_root" -DCMAKE_BUILD_TYPE=Release \
+  "${generator[@]}" -DCMAKE_CXX_COMPILER="$cxx" \
   -DBACKEND="$mode" -DGENERATED_DIR="$generated" -DBACKEND_SOURCE_DIR="$sources" \
   -DCPPHDL_INCLUDE_DIR="$cpphdl_include"
 cmake --build "$mode_root" --target cpphdl-XiangShan-sim --parallel "$build_jobs" \
+  "${build_options[@]}" \
   2>&1 | tee "$mode_root/compile.log"
