@@ -80,7 +80,7 @@ def main():
             raw_result=run([raw_obj/'VConcurrentReadTop'],case/'raw-run.log')
             mapped=case/'mapped';mapped.mkdir()
             run([args.cpphdl,'--synth','--top','worker','--module','ConcurrentReadTop',
-                '--cxx',args.cxx,'--output',mapped,'--retiming','fit_pipeline_retiming',
+                '--cxx',args.cxx,'--output',mapped,'--retiming','floating_pipeline_retiming',
                 '--clock-period-ns','4','--tool-timeout','1200',source,'--',
                 '-std=c++17','-DSYNTHESIS',*defines,
                 '-I'+str(root/'include')],case/'synth.log')

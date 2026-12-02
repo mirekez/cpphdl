@@ -35,7 +35,7 @@ def run(command, label, failure=None):
     return result.stdout
 
 command = [a.cpphdl, '--synth', '--top', 'cpphdl_top', '--module', 'SynthRetiming',
-           '--cxx', a.cxx, '--retiming', 'fit_pipeline_retiming',
+           '--cxx', a.cxx, '--retiming', 'floating_pipeline_retiming',
            '--clock-period-ns', '2.7' if a.case == 'feedback_frames' else '2.5']
 run([*command, '--output', work / 'rtl', source], 'synth')
 report = json.loads((work / 'rtl/timing.json').read_text())

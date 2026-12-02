@@ -38,7 +38,7 @@ def main():
     if generated.exists():
         shutil.rmtree(generated)
     run([args.cpphdl, '--synth', '--top', 'PipelineTop', '--module', 'PipelineTop',
-         '--cxx', args.cxx, '--output', generated, '--retiming', 'fit_pipeline_retiming',
+         '--cxx', args.cxx, '--output', generated, '--retiming', 'floating_pipeline_retiming',
          '--clock-period-ns', '4', '--tool-timeout', '1200', source, '--',
          '-std=c++17', '-DSYNTHESIS', '-DPIPELINE_STAGES=3', '-fopenmp',
          '-I' + str(root / 'include'), '-I' + str(root / 'hls/tests')], work / 'synth.log')

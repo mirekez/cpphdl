@@ -51,7 +51,7 @@ def main():
             modules=list(raw.glob('cpphdl_hls_ClockedMemory*_Pipeline.sv'))
             if len(modules)!=1:raise AssertionError('source memory pipeline missing')
             run([a.cpphdl,'--synth','--top','worker','--module','SourceWriteTop','--cxx',a.cxx,
-                 '--output',mapped,'--retiming','fit_pipeline_retiming','--clock-period-ns','4',
+                 '--output',mapped,'--retiming','floating_pipeline_retiming','--clock-period-ns','4',
                  tests/'SourceWrite.cpp','--',*defs,'-DSYNTHESIS'],a.work/(prefix+'-synth.log'))
             timing=json.loads((mapped/'timing.json').read_text());report['timing'][prefix]=timing
             if len(timing['pipeline_replacements'])!=(1 if case==5 else 0):raise AssertionError('wrong scalar MAC boundary')

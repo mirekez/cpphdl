@@ -34,7 +34,7 @@ if rtl.exists():
     shutil.rmtree(rtl)
 if args.flow == "gates":
     run([args.cpphdl, "--synth", "--top", "DramStream", "--module", "DramStream",
-         "--retiming", "fit_pipeline_retiming", "--clock-period-ns", "5",
+         "--retiming", "floating_pipeline_retiming", "--clock-period-ns", "5",
          "--retime-module", "cpphdl_synth_top.calculate", "--output", rtl, "--cxx", args.cxx, source], "synthesis")
     manifest = json.loads((rtl / "manifest.json").read_text())
     assert manifest["status"] == "complete"

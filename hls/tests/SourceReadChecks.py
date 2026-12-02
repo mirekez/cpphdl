@@ -51,7 +51,7 @@ def main():
         modules=list(raw.glob('cpphdl_hls_ClockedMemory*_Pipeline.sv'))
         if len(modules)!=1:raise AssertionError('streaming memory source module missing')
         run([a.cpphdl,'--synth','--top','worker','--module','SourceReadTop','--cxx',a.cxx,
-            '--output',mapped,'--retiming','fit_pipeline_retiming','--clock-period-ns','4',
+            '--output',mapped,'--retiming','floating_pipeline_retiming','--clock-period-ns','4',
             tests/'SourceCall.cpp','--',*defs,'-DSYNTHESIS'],a.work/'synth.log')
         timing=json.loads((mapped/'timing.json').read_text());report['timing']=timing
         regions={r['scope'] for r in timing['streaming_regions']}
@@ -83,7 +83,7 @@ def main():
             modules=list(raw.glob('cpphdl_hls_ClockedMemory*_Pipeline.sv'))
             if len(modules)!=1:raise AssertionError('multiple-read source module missing')
             run([a.cpphdl,'--synth','--top','worker','--module','SourceMultiReadTop','--cxx',a.cxx,
-                 '--output',mapped,'--retiming','fit_pipeline_retiming','--clock-period-ns','4',
+                 '--output',mapped,'--retiming','floating_pipeline_retiming','--clock-period-ns','4',
                  tests/'SourceMultiRead.cpp','--',*defs,'-DSYNTHESIS'],a.work/(prefix+'-synth.log'))
             timing=json.loads((mapped/'timing.json').read_text());report[prefix+'-timing']=timing
             if len(timing['pipeline_replacements'])!=({2:2,6:1}.get(case,0)):

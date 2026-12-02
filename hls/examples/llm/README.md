@@ -127,7 +127,7 @@ cmake --build build --target cpphdl hls_llm_TiledMatVec
 ctest --test-dir build -R '^hls_llm_TiledMatVec_' --output-on-failure
 ```
 
-The gate test uses `fit_pipeline_retiming` with a 5 ns generic timing target.
+The gate test uses `floating_pipeline_retiming` with a 5 ns generic timing target.
 The product and reduction are separate pipelined regions; the loader remains a
 latency-tolerant scheduled FSM. With the default eight-word tile, the measured
 generic estimate is 4.97 ns, seven product stages and four reduction stages;
@@ -220,7 +220,7 @@ The gate test invokes synthesis with:
 
 ```sh
 build/cpphdl --synth --top WeightProduct --module WeightProduct \
-  --retiming fit_pipeline_retiming --clock-period-ns 5 \
+  --retiming floating_pipeline_retiming --clock-period-ns 5 \
   --output build/llm-synthesis --cxx clang++ \
   hls/examples/llm/WeightProduct.cpp -- -Iinclude -DLLM_DDR_BITS=512
 ```

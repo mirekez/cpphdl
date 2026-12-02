@@ -102,7 +102,7 @@ within frames. Most quotes in that throughput test deliberately generate no
 order: a 110-byte response cannot be emitted for every 78-byte request
 indefinitely at the same word rate.
 
-Full-design `fit_pipeline_retiming` now reports **3.12 ns** against the
+Full-design `floating_pipeline_retiming` now reports **3.12 ns** against the
 3.174603175 ns target. The former 8.32 ns collector/validation path was
 split manually outside the HLS regions. Word-wide CRC and parallel-carry
 arithmetic keep the per-word feedback paths within one clock; no timing
@@ -156,7 +156,7 @@ latency to catch a return of the oversized formatter.
 
 ```sh
 build/cpphdl --synth --top Hft --module Hft \
-  --retiming fit_pipeline_retiming --clock-period-ns 3.174603175 \
+  --retiming floating_pipeline_retiming --clock-period-ns 3.174603175 \
   --output /tmp/hft-synthesis hls/examples/hft/hft.cpp
 ```
 

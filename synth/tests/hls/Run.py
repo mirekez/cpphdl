@@ -55,7 +55,7 @@ if not args.hft:
 for mode in ('baseline', 'retimed'):
     out = work / mode
     period = '3.174603175' if args.hft else '3.205128205'
-    retiming = ['--retiming', 'fit_pipeline_retiming', '--clock-period-ns', period] if mode == 'retimed' else []
+    retiming = ['--retiming', 'floating_pipeline_retiming', '--clock-period-ns', period] if mode == 'retimed' else []
     run([args.cpphdl, '--synth', '--top', top, '--module', top,
          '--output', out, '--cxx', args.cxx, '--tool-timeout', str(tool_timeout),
          *retiming, source, '--', *flags], mode + '-synth')

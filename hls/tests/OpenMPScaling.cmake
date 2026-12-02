@@ -5,7 +5,7 @@ foreach(lanes 4 8 16)
     set(out "${WORK}/lanes-${lanes}")
     file(REMOVE_RECURSE "${out}")
     execute_process(COMMAND "${CPPHDL}" --synth --top PipelineTop --module PipelineTop
-        --output "${out}" --cxx "${CXX}" --retiming fit_pipeline_retiming --clock-period-ns 2.0
+        --output "${out}" --cxx "${CXX}" --retiming floating_pipeline_retiming --clock-period-ns 2.0
         "${ROOT}/hls/examples/openmp/Tree.cpp" -- "-I${ROOT}/include" -fopenmp
         -DPIPELINE_STAGES=1 "-DOPENMP_LANES=${lanes}" ${HLS_PARSE_FLAGS}
         RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)

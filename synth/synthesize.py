@@ -46,7 +46,7 @@ def main():
     parser.add_argument('--cxx', default=os.environ.get('CXX', 'c++'))
     parser.add_argument('--tool-timeout', type=int, default=300,
                         help='maximum seconds for each external tool invocation (default: 300)')
-    parser.add_argument('--retiming', choices=('keep_behaviour_retiming', 'fit_pipeline_retiming'))
+    parser.add_argument('--retiming', choices=('keep_behaviour_retiming', 'floating_pipeline_retiming'))
     parser.add_argument('--pipeline-latency', type=int,
                         help='exact pipeline cycles for a combinational core; partition internal logic and balance paths')
     parser.add_argument('--pipeline-enable', default='', help='one-bit input; hold outputs on bubbles after delaying this launch enable')

@@ -61,7 +61,7 @@ def main():
             raise AssertionError(f'wrong 512-bit paired module: {sv}')
         mapped=fresh('mapped')
         run([a.cpphdl,'--synth','--top','worker','--module','ConcurrentWideTop',
-             '--cxx',a.cxx,'--output',mapped,'--retiming','fit_pipeline_retiming',
+             '--cxx',a.cxx,'--output',mapped,'--retiming','floating_pipeline_retiming',
              '--clock-period-ns','4','--tool-timeout','1200',source,'--','-std=c++17',
              '-DSYNTHESIS','-I'+str(root/'include')],a.work/'synth.log')
         timing=json.loads((mapped/'timing.json').read_text())

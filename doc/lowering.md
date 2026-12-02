@@ -334,7 +334,7 @@ stage boundaries. This metadata survives serialization and gate expansion;
 the synthesis pass does not need to reparse C++ or infer intent from hold muxes.
 
 HLS distributes operations by dependency depth. Synthesis
-`fit_pipeline_retiming` expands oversized operators and adds delay-based cuts
+`floating_pipeline_retiming` expands oversized operators and adds delay-based cuts
 while preserving those boundaries, operand alignment and ready/valid flow.
 It rebuilds the region from the logical transition, retaining II=1 instead of
 using the ordinary feedback transaction scheduler. Each invocation snapshots

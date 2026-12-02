@@ -2,7 +2,7 @@
 
 class
 #ifdef RETIMING_ANNOTATE
-[[clang::annotate("CPPHDL_RETIMING=fit_pipeline_retiming:2.5")]]
+[[clang::annotate("CPPHDL_RETIMING=floating_pipeline_retiming:2.5")]]
 #endif
 ArithmeticChain : public cpphdl::Module {
 public:

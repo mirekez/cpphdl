@@ -80,7 +80,7 @@ def main():
                     mapped.mkdir(exist_ok=True)
                     run([args.cpphdl, '--synth', '--top', 'worker', '--module', 'ReadSafetyTop',
                          '--cxx', args.cxx, '--output', mapped, '--retiming',
-                         'fit_pipeline_retiming', '--clock-period-ns', '4', '--tool-timeout',
+                         'floating_pipeline_retiming', '--clock-period-ns', '4', '--tool-timeout',
                          '1200', source, '--', '-std=c++17', '-DSYNTHESIS', *defines,
                          '-I' + str(root / 'include')], case / 'synth.log')
                     timing = json.loads((mapped / 'timing.json').read_text())

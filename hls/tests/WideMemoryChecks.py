@@ -80,7 +80,7 @@ def main():
         if 'PASS wide raw' not in raw_result:raise AssertionError('raw wide result absent')
         mapped=fresh('mapped')
         run([args.cpphdl,'--synth','--top','worker','--module','WideMemoryTop',
-             '--cxx',args.cxx,'--output',mapped,'--retiming','fit_pipeline_retiming',
+             '--cxx',args.cxx,'--output',mapped,'--retiming','floating_pipeline_retiming',
              '--clock-period-ns','4','--tool-timeout','1200',source,'--',
              '-std=c++17','-DSYNTHESIS','-I'+str(root/'include')],work/'synth.log')
         timing=json.loads((mapped/'timing.json').read_text())

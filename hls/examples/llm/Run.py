@@ -41,7 +41,7 @@ if rtl.exists():
     shutil.rmtree(rtl)
 if args.gates:
     run([args.cpphdl, '--synth', '--top', args.top, '--module', args.top,
-         '--retiming', 'fit_pipeline_retiming', '--clock-period-ns', '5', '--output', rtl,
+         '--retiming', 'floating_pipeline_retiming', '--clock-period-ns', '5', '--output', rtl,
          '--cxx', args.cxx, source, '--', *flags], 'synthesis', 1200)
     report = json.loads((rtl / 'manifest.json').read_text())
     assert report['status'] == 'complete'
