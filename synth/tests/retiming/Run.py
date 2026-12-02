@@ -17,7 +17,7 @@ def main():
     env = os.environ.copy()
     lib = Path(args.cxx).resolve().parent.parent / 'lib'
     env['LD_LIBRARY_PATH'] = str(lib) + ':' + env.get('LD_LIBRARY_PATH', '')
-    modes = ['keep_behaviour_retiming', 'fit_pipeline_retiming']
+    modes = ['keep_behaviour_retiming', 'floating_pipeline_retiming']
     if args.case == 'logic_retiming': modes += ['annotated', 'scoped']
     if args.case == 'keep_box': modes += ['fast_box']
     reports = {}
@@ -33,7 +33,7 @@ def main():
                 print(result.stdout[-7000:])
                 for log in (work / 'rtl').glob('*.log'): print(log.name, log.read_text()[-4000:])
                 raise RuntimeError(label + ' failed')
-        flags = ['--retiming', 'fit_pipeline_retiming' if mode in ('scoped', 'fast_box') else mode,
+        flags = ['--retiming', 'floating_pipeline_retiming' if mode in ('scoped', 'fast_box') else mode,
                  '--clock-period-ns', '2.5'] if mode != 'annotated' else []
         if mode == 'scoped': flags += ['--retime-module', 'cpphdl_top.stage']
         source_flags = ['-DRETIMING_ANNOTATE'] if mode == 'annotated' else []
@@ -76,7 +76,7 @@ def main():
              '-MAKEFLAGS', f'CXX={args.cxx} LINK={args.cxx} AR=ar LDFLAGS=-L{lib}'], 'verilator-build')
         run([work / 'obj/VSynthRetiming'], 'gate-test')
     if args.case == 'keep_box':
-        if reports['fit_pipeline_retiming']['added_latency'] <= reports['fast_box']['added_latency']:
+        if reports['floating_pipeline_retiming']['added_latency'] <= reports['fast_box']['added_latency']:
             raise RuntimeError('large box delay did not reduce available stage slack')
 
 if __name__ == '__main__': main()

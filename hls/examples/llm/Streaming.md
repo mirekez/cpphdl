@@ -121,7 +121,7 @@ cmake --build build --target hls_llm_StreamingMatVec hls_llm_TiledMatVec
 ctest --test-dir build -R '^hls_llm_(StreamingMatVec|TiledMatVec)' --output-on-failure
 
 build/cpphdl --synth --top StreamingMatVec --module StreamingMatVec \
-  --retiming fit_pipeline_retiming --clock-period-ns 5 \
+  --retiming floating_pipeline_retiming --clock-period-ns 5 \
   --output build/llm-streaming hls/examples/llm/StreamingMatVec.cpp
 ```
 

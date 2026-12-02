@@ -41,7 +41,7 @@ if len(modules) != 1 or 'pipelined_logic: II=1' not in modules[0].read_text():
     raise RuntimeError('array alias was not generated as an II=1 pipeline')
 mapped = work / 'mapped'
 run([args.cpphdl, '--synth', '--top', 'alias_worker', '--module', 'AliasMapped',
-     '--output', mapped, '--cxx', args.cxx, '--retiming', 'fit_pipeline_retiming',
+     '--output', mapped, '--cxx', args.cxx, '--retiming', 'floating_pipeline_retiming',
      '--clock-period-ns', '4', source, '--', *flags], 'retimed-synth')
 report = json.loads((mapped / 'manifest.json').read_text())
 regions = report.get('timing', {}).get('streaming_regions', [])

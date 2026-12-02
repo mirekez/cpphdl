@@ -297,13 +297,13 @@ Request timing-driven retiming explicitly, for example on the feed-forward regre
 
 ```sh
 build/cpphdl --synth --top cpphdl_top --module SynthRetiming \
-  --retiming fit_pipeline_retiming --clock-period-ns 2.5 \
+  --retiming floating_pipeline_retiming --clock-period-ns 2.5 \
   --output build/synth-retimed synth/tests/retiming/logic_retiming.cpp
 ```
 
 `keep_behaviour_retiming` moves existing register boundaries without changing
 cycle behavior. Its bounded search may fail to meet the target; inspect
-`target_met` even if the run succeeds. `fit_pipeline_retiming` adds latency and
+`target_met` even if the run succeeds. `floating_pipeline_retiming` adds latency and
 fails if the transformed design still cannot meet its estimated target. Ordinary
 feedback and delayed-HLS retiming can require a ready/commit transaction
 protocol and reduce throughput. Streaming HLS retains its ready/valid interface

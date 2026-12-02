@@ -50,7 +50,7 @@ int main(int argc, char** argv) {
     graph.states.push_back({state, constantCall, {1}});
     graph.ports = {{"a", a, true}, {"result", state, false}};
     bool rejected = false;
-    try { retime(graph, {"fit_pipeline_retiming", .5, ""}); }
+    try { retime(graph, {"floating_pipeline_retiming", .5, ""}); }
     catch (const std::exception& error) {
         rejected = std::string(error.what()).find("indivisible cell exceeds target period: blackbox") != std::string::npos;
         if (!rejected) std::fprintf(stderr, "unexpected timing rejection: %s\n", error.what());

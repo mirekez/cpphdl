@@ -77,7 +77,7 @@ def main():
             ):
                 raise AssertionError(f'{name}: ordinary generated RTL lost actual latency or atomic instances')
             run([args.cpphdl, '--synth', '--top', 'PipelineTop', '--module', 'PipelineTop',
-                 '--cxx', args.cxx, '--output', directory, '--retiming', 'fit_pipeline_retiming',
+                 '--cxx', args.cxx, '--output', directory, '--retiming', 'floating_pipeline_retiming',
                  '--clock-period-ns', '4', '--tool-timeout', '1200', tests / source, '--',
                  '-std=c++17', '-DSYNTHESIS', '-DPIPELINE_STAGES=3', '-ffp-contract=off',
                  '-I' + str(root), '-I' + str(root / 'include')], work / f'{name}-synth.log')
@@ -120,7 +120,7 @@ def main():
         if '\\MultiplyAddReplacement #(' not in ordinary_rtl:
             raise AssertionError('memory ordinary generated RTL lost atomic instance')
         run([args.cpphdl, '--synth', '--top', 'worker', '--module', 'NestedMemoryTop',
-             '--cxx', args.cxx, '--output', directory, '--retiming', 'fit_pipeline_retiming',
+             '--cxx', args.cxx, '--output', directory, '--retiming', 'floating_pipeline_retiming',
              '--clock-period-ns', '4', '--tool-timeout', '1200',
              tests / 'NestedMemoryReplacement.cpp', '--', '-std=c++17', '-DSYNTHESIS',
              '-I' + str(root), '-I' + str(root / 'include')], work / 'memory-synth.log')

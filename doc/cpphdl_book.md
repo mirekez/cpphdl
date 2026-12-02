@@ -2411,7 +2411,7 @@ nor a field-wise merge. Extra retiming stages delay this feedback further.
 
 **Benefits.** With ready consumers, II=1 gives one accepted command per clock.
 Splitting combinational work can support a shorter clock period, and
-`fit_pipeline_retiming` can add timing-driven stages while retaining the
+`floating_pipeline_retiming` can add timing-driven stages while retaining the
 streaming interface. Stateless or suitably structured methods remain ordinary
 C++ algorithms with a clear native reference.
 
@@ -3058,11 +3058,11 @@ Inspect the report even if generation succeeds.
 
 For HLS streaming regions the current implementation is stricter: keep mode
 leaves a region unchanged if it already fits, and otherwise rejects it rather
-than changing its feedback latency. Use fit mode to lengthen the HFT pipelines.
+than changing its feedback latency. Use floating mode to lengthen the HFT pipelines.
 
 ## 8.4 Add stages when latency may change {#section-8-4}
 
-Choose `fit_pipeline_retiming` for a feed-forward or latency-tolerant pipeline.
+Choose `floating_pipeline_retiming` for a feed-forward or latency-tolerant pipeline.
 It adds register boundaries when the next operation would exceed the estimated
 period and balances the other paths at each join. Oversized supported
 arithmetic can be expanded into generic gates and split internally. Memory
@@ -3072,7 +3072,7 @@ The HFT command is:
 
 ```sh
 build/cpphdl --synth --top Hft --module Hft \
-  --retiming fit_pipeline_retiming \
+  --retiming floating_pipeline_retiming \
   --clock-period-ns 3.174603175 \
   --output build/book-hft-retimed hls/examples/hft/hft.cpp
 ```
@@ -3081,7 +3081,7 @@ The period corresponds to 315 MHz. For 312 MHz the period would be
 3.205128205 ns. The selected target is a register-to-register timing budget,
 not a limit on total packet-processing latency.
 
-In a `ClockedPipeline` region, fit mode retains the existing ready/valid
+In a `ClockedPipeline` region, floating mode retains the existing ready/valid
 interface and II=1. Additional stages let more calls be in flight; a ready
 consumer can still receive consecutive results. Backpressure freezes the
 region, and validity, results, faults, and candidate state remain aligned.
@@ -3095,13 +3095,13 @@ before requesting its words.
 
 An indivisible operation that cannot fit produces an error. So can an
 unsupported clock/reset combination or a memory-address change that would
-alter the access transaction. Fit mode must not report success merely because
+alter the access transaction. Floating mode must not report success merely because
 it placed registers around a still-overlong operation.
 
 ### Delayed feedback is a different retiming contract
 
 Retiming a `ClockedDelayer` FSM does **not** turn it into `ClockedPipeline`.
-For supported feedback graphs, fit mode can spread one original state
+For supported feedback graphs, floating mode can spread one original state
 transition over several physical clocks, keeping committed state unchanged
 until all next values are ready. It adds `retiming_ready_out` and
 `retiming_commit_out`; the caller must use that admission/commit protocol.
@@ -3128,7 +3128,7 @@ For a reusable ordinary RTL module, a source annotation can specify the rule:
 ```cpp
 class
 #ifdef __clang__
-[[clang::annotate("CPPHDL_RETIMING=fit_pipeline_retiming:3.174603175")]]
+[[clang::annotate("CPPHDL_RETIMING=floating_pipeline_retiming:3.174603175")]]
 #endif
 PacketStage : public cpphdl::Module {
     // Ports and implementation omitted in this annotation example.
@@ -3239,7 +3239,7 @@ removes those requirements.
 Use explicit C++ RTL for cycle-sensitive protocol state. Use delayed HLS for
 ordered methods and memory waits. Use pipeline HLS for independent or
 latency-tolerant calls that need to overlap. Generate ordinary SV when an
-existing technology flow will implement it; add C++HDL synthesis and fit
+existing technology flow will implement it; add C++HDL synthesis and floating
 retiming when you want its graph-based gate implementation and timing-driven
 pipeline construction.
 
@@ -3817,7 +3817,7 @@ when calls can overlap. Choose storage separately, according to capacity,
 access rate, and response latency.
 
 Synthesis maps the scheduled design to gates. Keep-behavior retiming moves
-existing register boundaries while preserving behavior. Fit-pipeline retiming
+existing register boundaries while preserving behavior. Floating pipeline retiming
 adds stages to meet estimated timing, increasing latency and delaying feedback.
 Neither mode replaces the designer's decisions about streaming, retained data,
 or ordered protocol state. HLS also remains useful without this step: its

@@ -59,7 +59,7 @@ def main():
                 for value in ("32'h3727c5ac", "32'hc0500000", "32'h80000000", "64'h8000000000000000"):
                     if value not in spelling:raise AssertionError('constexpr floating package lost exact bits: '+value)
             run([a.cpphdl,'--synth','--top','worker','--module','SourceLoopTop','--cxx',a.cxx,
-                 '--output',mapped,'--retiming','fit_pipeline_retiming','--clock-period-ns','4',
+                 '--output',mapped,'--retiming','floating_pipeline_retiming','--clock-period-ns','4',
                  tests/'SourceLoop.cpp','--',*defs,'-DSYNTHESIS'],a.work/(prefix+'-synth.log'))
             timing=json.loads((mapped/'timing.json').read_text());report['timing'][prefix]=timing
             if case==18 and '"hls_independent_local_loads"' not in (mapped/'retimed_graph.cc').read_text():

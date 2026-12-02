@@ -45,7 +45,7 @@ def main():
             modules=list(raw.glob('*_Pipeline.sv'))
             if len(modules)!=1:raise AssertionError('missing raw streaming module')
             run([args.cpphdl,'--synth','--top','worker','--module','WideStreamCopyTop','--cxx',args.cxx,
-                 '--output',mapped,'--operations-only','--retiming','fit_pipeline_retiming','--clock-period-ns','4',
+                 '--output',mapped,'--operations-only','--retiming','floating_pipeline_retiming','--clock-period-ns','4',
                  source,'--',*flags,'-DSYNTHESIS'],work/'synth.log')
             graph=(mapped/'retimed_graph.cc').read_text()
             expected='"hls_independent_local_loads"' if args.groups else '"hls_copy_loop_pipeline"'

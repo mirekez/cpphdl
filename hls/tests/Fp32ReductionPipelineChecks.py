@@ -17,7 +17,7 @@ def main():
     def limit():resource.setrlimit(resource.RLIMIT_AS,(12*1024**3,12*1024**3))
     with (work/'synthesis.log').open('w') as log:
         subprocess.run([sys.executable,root/'synth/synthesize.py','--cpphdl',a.cpphdl,'--top','reduction_worker',
-            '--module','ReductionTest','--output',work/'design','--cxx',a.cxx,'--retiming','fit_pipeline_retiming',
+            '--module','ReductionTest','--output',work/'design','--cxx',a.cxx,'--retiming','floating_pipeline_retiming',
             '--clock-period-ns','4',root/'hls/tests/Fp32ReductionPipeline.cpp','--','-fopenmp','-ffp-contract=off',
             '-DCPPHDL_HLS_REDUCTION_REPLACEMENT','-I'+str(root),'-I'+str(root/'include')],
             check=True,stdout=log,stderr=log,preexec_fn=limit)

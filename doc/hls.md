@@ -371,7 +371,7 @@ in `timing.json`.
 
 Inside the default sequential `ClockedMemory`, the source scheduler generates issue/wait continuations.
 The child accepts one request, holds its result until consumed, and resets with
-the caller. `fit_pipeline_retiming` schedules the FSM transition and each child
+the caller. `floating_pipeline_retiming` schedules the FSM transition and each child
 separately. Internal handshakes occur only at FSM commit and only for ready/valid
 values sampled by that transition. A response arriving during a long transition
 therefore cannot be consumed before the caller observes it. The reported FSM
@@ -574,7 +574,7 @@ depth, without cell-delay estimates. `STAGES` specifies this initial pipeline.
 The graph retains the logical transition, state/reset boundaries, ready/valid
 bindings, and original stage boundaries.
 
-With synthesis `fit_pipeline_retiming`, the synthesis retimer uses estimated
+With synthesis `floating_pipeline_retiming`, the synthesis retimer uses estimated
 cell delays to insert further registers, including inside expanded arithmetic.
 It aligns branch data, result metadata, validity, and state updates. The
 resulting latency is reported in the graph's streaming-region metadata and
@@ -632,7 +632,7 @@ To apply delay-based synthesis retiming, use a new output directory:
 
 ```sh
 build/cpphdl --synth --top PipelineTop --module PipelineTop \
-  --retiming fit_pipeline_retiming --clock-period-ns 3.205128205 \
+  --retiming floating_pipeline_retiming --clock-period-ns 3.205128205 \
   --output build/pipeline-synth hls/tests/PipelineFeedback.cpp -- -Iinclude
 ```
 
@@ -668,7 +668,7 @@ for (int i = 0; i < 8; ++i) sum += (value + uint32_t(i)) * 3u;
 
 Wrap the owning algorithm in `ClockedPipeline` for overlapping commands. Each
 iteration gets its own values; the unsigned reduction uses a balanced tree,
-combining the original `sum` once. Synthesis with `fit_pipeline_retiming` can
+combining the original `sum` once. Synthesis with `floating_pipeline_retiming` can
 insert further stages to meet an estimated period without serializing lanes.
 The same loop lowering is available in `ClockedDelayer`, but that wrapper
 still serializes separate invocations.
@@ -1814,7 +1814,7 @@ remain the instantiated source methods.
 Ordinary conversion emits scheduled SV without exporting a synthesis graph.
 The former `--hls` flag is no longer accepted; remove it from existing commands.
 
-`--retiming fit_pipeline_retiming --clock-period-ns PERIOD` schedules each FSM
+`--retiming floating_pipeline_retiming --clock-period-ns PERIOD` schedules each FSM
 edge as a transaction, captures its inputs and commits its writes atomically.
 The new admission/commit signals require explicit integration; this is not
 transparent cycle-preserving retiming. See
@@ -2266,7 +2266,7 @@ association and must be an explicit algorithm choice in the C++ reference.
 addition with the same RNE, canonical-NaN and exponent-zero flush semantics as
 `fp32_add`. It uses a 32-bit guard/round/sticky datapath and a parallel priority
 encoder for cancellation normalization. The function is ordinary C++, suitable
-for a `ClockedPipeline` value method and `fit_pipeline_retiming`. Select the
+for a `ClockedPipeline` value method and `floating_pipeline_retiming`. Select the
 latency from synthesis; do not encode a cycle count in the consuming controller.
 `hls/tests/Fp32AddNarrow.cpp` compares it against the independent original
 implementation across exponent gaps, rounding boundaries and random patterns.

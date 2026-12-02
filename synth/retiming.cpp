@@ -300,7 +300,7 @@ public:
         for (size_t i = 0; i < original.size(); ++i) if (selected(g, original[i], rule)) targets.insert(i);
         if (targets.empty()) throw std::runtime_error("retiming scope has no registers");
         domain = original[*targets.begin()];
-        for (auto i : targets) if (!sameDomain(domain, original[i])) throw std::runtime_error("fit pipeline requires one clock/edge/reset domain per rule");
+        for (auto i : targets) if (!sameDomain(domain, original[i])) throw std::runtime_error("floating pipeline retiming requires one clock/edge/reset domain per rule");
         for (const auto& p : g.ports) if (p.input && (p.name == "work_reset" || (scheduledHls && p.name == "reset"))) syncReset = g.resolved(p.bits);
         if (!domain.reset.empty()) syncReset.clear();
         if (!syncReset.empty()) {
@@ -327,8 +327,8 @@ public:
                 any |= constantReset; all &= constantReset;
                 resetValues[s] = reset; normalValues[s] = normal;
             }
-            if (any && !all) throw std::runtime_error("fit pipeline requires consistent constant synchronous resets");
-            if (!all && usesReset) throw std::runtime_error("fit pipeline requires constant synchronous reset values");
+            if (any && !all) throw std::runtime_error("floating pipeline retiming requires consistent constant synchronous resets");
+            if (!all && usesReset) throw std::runtime_error("floating pipeline retiming requires constant synchronous reset values");
             if (!all) { syncReset.clear(); resetValues.clear(); normalValues.clear(); }
         }
         budget = rule.period - model.setup - (syncReset.empty() ? 0 : model.mux);
@@ -392,15 +392,15 @@ public:
             if (feedback && scheduledHls) continue;
             std::set<size_t> seen;
             if (touches(w.address, seen) || touches(w.data, seen) || touches(w.enabled, seen))
-                throw std::runtime_error("fit pipeline cannot delay state driving a memory write");
+                throw std::runtime_error("floating pipeline retiming cannot delay state driving a memory write");
         }
         for (size_t s = 0; s < original.size(); ++s) if (!targets.count(s)) {
             std::set<size_t> seen;
             if (touches(original[s].next, seen) || touches(original[s].reset, seen))
-                throw std::runtime_error("fit pipeline cannot delay state driving an unselected register");
+                throw std::runtime_error("floating pipeline retiming cannot delay state driving an unselected register");
         }
         for (const auto& p : g.ports) if (!p.input && !scheduledHls) for (auto bit : g.resolved(p.bits))
-            if (bit > 1 && !owners.count(bit)) throw std::runtime_error("fit pipeline requires registered output boundaries");
+            if (bit > 1 && !owners.count(bit)) throw std::runtime_error("floating pipeline retiming requires registered output boundaries");
     }
     Scheduled delay(Scheduled source, unsigned target, Value resetBits = {}, bool timingBoundary = false) {
         if (std::all_of(source.bits.begin(), source.bits.end(), [](Bit b) { return b < 2; })) { source.stage = target; return source; }
@@ -442,10 +442,10 @@ public:
     Scheduled state(size_t index) {
         if (states.count(index)) return states.at(index);
         const auto& s = original[index];
-        if (s.clock != domain.clock || s.falling != domain.falling) throw std::runtime_error("fit pipeline cannot cross clock/edge domains");
+        if (s.clock != domain.clock || s.falling != domain.falling) throw std::runtime_error("floating pipeline retiming cannot cross clock/edge domains");
         if (!targets.count(index)) return {s.bits, 0, model.clockToQ};
         if (feedback) return {s.bits, 0, model.clockToQ};
-        if (!visiting.insert(index).second) throw std::runtime_error("fit pipeline register cycle");
+        if (!visiting.insert(index).second) throw std::runtime_error("floating pipeline retiming register cycle");
         auto data = syncReset.empty() ? g.resolved(s.next) : normalValues.at(index);
         auto scheduled = value(data);
         g.states[index].next = syncReset.empty() ? scheduled.bits : g.mux(syncReset, resetValues.at(index), scheduled.bits);
@@ -513,7 +513,7 @@ public:
         }
         double cost = cellDelay(g, n, model);
         if (cost + model.clockToQ > budget + 1e-9) throw std::runtime_error("indivisible cell exceeds target period: " + n.op);
-        if (n.op == "memory_read" && stage && !(feedback && scheduledHls)) throw std::runtime_error("fit pipeline cannot delay a memory read address");
+        if (n.op == "memory_read" && stage && !(feedback && scheduledHls)) throw std::runtime_error("floating pipeline retiming cannot delay a memory read address");
         double arrival = std::max({left.arrival, right.arrival, select.arrival}) + cost;
         if (arrival > budget + 1e-9) {
             if (n.op == "memory_read" && !(feedback && scheduledHls)) throw std::runtime_error("memory access exceeds target period; cannot move its transaction");
@@ -616,7 +616,7 @@ public:
 RetimingReport retime(Graph& graph, const RetimingRule& rule, const DelayModel& model) {
     if (!graph.replacements.empty()) throw std::runtime_error("retiming must precede pipeline replacement linking");
     if (!std::isfinite(rule.period) || rule.period <= 0) throw std::runtime_error("retiming period must be positive");
-    if (rule.mode != "keep_behaviour_retiming" && rule.mode != "fit_pipeline_retiming") throw std::runtime_error("unknown retiming mode: " + rule.mode);
+    if (rule.mode != "keep_behaviour_retiming" && rule.mode != "floating_pipeline_retiming") throw std::runtime_error("unknown retiming mode: " + rule.mode);
     // A memory method and its atomic callees are separate clocked actors.
     // Retime the source-generated FSM transition with explicit handshake
     // boundaries, then schedule each atomic body and reconnect those ports.
@@ -626,7 +626,7 @@ RetimingReport retime(Graph& graph, const RetimingRule& rule, const DelayModel& 
     for (const auto& a : graph.attributes) if (a.name == "atomic_memory_parent" && inside(a.value,rule.scope))
         memoryAtomics.insert(a.scope);
     if (!memoryAtomics.empty()) {
-        if (rule.mode != "fit_pipeline_retiming") throw std::runtime_error("nested memory atomics require fit_pipeline_retiming");
+        if (rule.mode != "floating_pipeline_retiming") throw std::runtime_error("nested memory atomics require floating_pipeline_retiming");
         Graph core=graph; core.optimize();
         const double before=estimateTiming(core,model,rule.scope).worst;
         struct Child { StreamPipeline pipeline; std::vector<ScopeAttribute> attributes; std::string prefix; };
@@ -747,8 +747,8 @@ RetimingReport retime(Graph& graph, const RetimingRule& rule, const DelayModel& 
         if (report.before <= rule.period + 1e-9) {
             report.after = report.before; report.met = true; graph = std::move(g); return report;
         }
-        if (rule.mode != "fit_pipeline_retiming")
-            throw std::runtime_error("streaming feedback latency changes require fit_pipeline_retiming");
+        if (rule.mode != "floating_pipeline_retiming")
+            throw std::runtime_error("streaming feedback latency changes require floating_pipeline_retiming");
         const double budget = rule.period-model.setup-3*model.mux;
         if (budget <= model.clockToQ)
             throw std::runtime_error("streaming target period is below register/control overhead");
@@ -897,8 +897,8 @@ RetimingReport retime(Graph& graph, const RetimingRule& rule, const DelayModel& 
     auto finalTiming = estimateTiming(g, model, rule.scope);
     report.after = finalTiming.worst;
     report.met = report.after <= rule.period + 1e-9;
-    if (rule.mode == "fit_pipeline_retiming" && !report.met)
-        throw std::runtime_error("fit pipeline cannot meet target at an unchanged boundary: " + finalTiming.endpoint +
+    if (rule.mode == "floating_pipeline_retiming" && !report.met)
+        throw std::runtime_error("floating pipeline retiming cannot meet target at an unchanged boundary: " + finalTiming.endpoint +
             " (" + std::to_string(report.after) + " ns, target " + std::to_string(rule.period) + " ns)");
     g.validateClocks(); graph = std::move(g);
     return report;

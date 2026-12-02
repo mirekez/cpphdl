@@ -17,7 +17,7 @@ There are three different contracts:
 | Mode | Existing clock-cycle behaviour | Register count | Purpose |
 | --- | --- | --- | --- |
 | `keep_behaviour_retiming` | Preserved | May change when banks split or merge | Balance existing stages |
-| `fit_pipeline_retiming` | Additional latency; transaction feedback may reduce throughput | Increases | Meet an estimated stage period |
+| `floating_pipeline_retiming` | Additional latency; transaction feedback may reduce throughput | Increases | Meet an estimated stage period |
 | `--pipeline-latency N` | Combinational input becomes an exact N-cycle pipeline | Increases | Fixed interface latency with internal operator cuts and balanced paths |
 
 Retiming is opt-in. Without a command-line rule or a source annotation, synthesis
@@ -71,7 +71,7 @@ To pipeline the whole design toward a 2.5 ns estimated period:
 
 ```sh
 build/cpphdl --synth --top cpphdl_top --module SynthRetiming \
-  --retiming fit_pipeline_retiming --clock-period-ns 2.5 \
+  --retiming floating_pipeline_retiming --clock-period-ns 2.5 \
   --output /tmp/retimed synth/tests/retiming/logic_retiming.cpp
 ```
 
@@ -88,7 +88,7 @@ The selector is an **instance path**, not a class name. A misspelled or empty
 region is an error. Source annotations apply a rule to each instance of a class:
 
 ```cpp
-class [[clang::annotate("CPPHDL_RETIMING=fit_pipeline_retiming:2.5")]]
+class [[clang::annotate("CPPHDL_RETIMING=floating_pipeline_retiming:2.5")]]
 ArithmeticChain : public cpphdl::Module {
     // Ordinary ports, registers, _work and _strobe methods.
 };
@@ -128,7 +128,7 @@ may be impossible with the existing latency, or this search may not find it.
 The driver still emits the improved design and sets `target_met` to false.
 It must not insert extra cycles to disguise that failure.
 
-## Fit a Pipeline
+## Floating Pipeline Retiming
 
 This mode traverses the feed-forward dependency graph and inserts register banks
 when another operation would exceed the available stage delay. It adds matching
@@ -151,8 +151,8 @@ pipeline, or compare its outputs against delayed source-model expectations.
 
 Current rejection conditions include:
 
-- Multiple clock/edge/reset domains within one fit rule, or state dependencies
-  crossing clocks or edges. Use separate rules for independent domains.
+- Multiple clock/edge/reset domains within one floating retiming rule, or state
+  dependencies crossing clocks or edges. Use separate rules for independent domains.
 - Mixed synchronous-reset contracts within the selected region.
 - Combinational top-level output boundaries; expose registered outputs first.
 - A register whose added latency would change a memory write transaction.
@@ -161,17 +161,17 @@ Current rejection conditions include:
 - A memory address path that would need to be delayed.
 - A single indivisible operation that exceeds the target by itself.
 
-Fit mode expands an oversized arithmetic operator, including multiplication
+Floating mode expands an oversized arithmetic operator, including multiplication
 or division, into C++HDL's generic gates before placing register boundaries.
 This permits registers inside the calculation, rather than only around it.
 Memory operations and explicit `keep_box` / `one_clock` regions remain intact.
 If an indivisible region or the transformed design still exceeds its target,
-fit mode fails and no successful gate netlist is reported. Gate-level delay
+floating mode fails and no successful gate netlist is reported. Gate-level delay
 estimates are not technology timing closure, and expansion can be expensive
 in both area and latency.
 
-For a scoped fit rule, callers must account for the changed module latency. This
-is not a protocol-preserving transformation across arbitrary module boundaries.
+For a scoped floating retiming rule, callers must account for the changed module
+latency. This is not a protocol-preserving transformation across arbitrary module boundaries.
 Expose registered module outputs at the synthesis boundary, or include their
 downstream consumers in the selected region.
 
@@ -180,7 +180,7 @@ downstream consumers in the selected region.
 `ClockedPipeline<T, STAGES>` selects a different contract from the feedback
 transactions below. HLS builds the initial pipeline from method dependencies,
 without delay estimates. Synthesis consumes its saved transition graph and
-stage boundaries; `fit_pipeline_retiming` adds timing-driven cuts and aligns
+stage boundaries; `floating_pipeline_retiming` adds timing-driven cuts and aligns
 operands, result/fault metadata, valid bits, and candidate next state.
 It retains the existing ready/valid ports and II=1. It does not add a
 `retiming_ready_out`/`retiming_commit_out` transaction adapter.
@@ -258,7 +258,7 @@ For this flow `--top` can name a top-level C++ module class or object variable:
 
 ```sh
 build/cpphdl --synth --top ScheduledTop --module ScheduledTop \
-  --retiming fit_pipeline_retiming --clock-period-ns 3.205128205 \
+  --retiming floating_pipeline_retiming --clock-period-ns 3.205128205 \
   --output /tmp/scheduled-retimed synth/tests/hls/ClockedSchedule.cpp
 ```
 
@@ -367,13 +367,13 @@ Use the normal retiming rule on its enclosing module or on the whole design.
 
 - `keep_behaviour_retiming` may move boundaries in surrounding logic but does
   not move a register through the box or modify its internal operations.
-- `fit_pipeline_retiming` may insert aligned register banks at the box inputs
+- `floating_pipeline_retiming` may insert aligned register banks at the box inputs
   and in logic after its outputs. It cannot split the box. All box inputs are
   aligned together, including control inputs; outputs share the declared delay.
 - A 2.1 ns box leaves only the remaining stage budget for surrounding logic,
   after clock-to-Q, setup and any reset mux overhead. A smaller declared delay
   allows more surrounding logic in the same stage. An oversized box causes an
-  explicit `indivisible keep box exceeds target period` error in fit mode.
+  explicit `indivisible keep box exceeds target period` error in floating mode.
 
 The current contract supports **pure combinational modules**. Registers, RAM,
 host effects, nested/overlapping keep boxes, and combinational paths which leave
@@ -402,7 +402,7 @@ contracts, not timing measurements or guarantees of DSP inference.
 `CPPHDL_BLACKBOX=module:delay_ns` declares an external function implementation
 instead of retaining a lowered body. The retimer treats each call as an atomic
 combinational operation, aligns its arguments, and can insert registers before
-or after it in fit mode. It cannot insert registers inside it. A delay larger
+or after it in floating mode. It cannot insert registers inside it. A delay larger
 than the available stage budget is rejected. Keep-behaviour mode does not move
 registers through these opaque operations.
 

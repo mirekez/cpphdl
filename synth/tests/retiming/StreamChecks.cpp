@@ -141,12 +141,12 @@ static void checkSingleVisit(bool nested) {
     require(bits(held)<bits(ordinary),"single-visit input alignment retained redundant registers");
     if(nested)require(bits(held)*2<bits(ordinary),"nested single-visit call retained alignment copies");
     simulateSingleVisit(ordinary);simulateSingleVisit(held);
-    auto fit=retime(held,{"fit_pipeline_retiming",0.75,""});
-    require(fit.met,"single-visit captured input failed retiming");simulateSingleVisit(held);
+    auto floatingReport=retime(held,{"floating_pipeline_retiming",0.75,""});
+    require(floatingReport.met,"single-visit captured input failed retiming");simulateSingleVisit(held);
     std::ostringstream saved;held.save(saved);Graph loaded;loaded.load(saved.str().c_str());
     simulateSingleVisit(loaded);loaded=mapGates(std::move(loaded));
-    fit=retime(loaded,{"fit_pipeline_retiming",0.65,""});
-    require(fit.met,"mapped single-visit captured input failed retiming");simulateSingleVisit(loaded);
+    floatingReport=retime(loaded,{"floating_pipeline_retiming",0.65,""});
+    require(floatingReport.met,"mapped single-visit captured input failed retiming");simulateSingleVisit(loaded);
 }
 int main() {
     try {
@@ -160,44 +160,44 @@ int main() {
         catch (const std::runtime_error&) { rejected=true; }
         require(rejected && graph.nodes.size()==original.nodes.size(),"keep mode altered stream latency");
         rejected=false;
-        try { retime(graph,{"fit_pipeline_retiming",0.75,"left.schedule_0"}); }
+        try { retime(graph,{"floating_pipeline_retiming",0.75,"left.schedule_0"}); }
         catch (const std::runtime_error&) { rejected=true; }
         require(rejected && graph.nodes.size()==original.nodes.size(),"partial region rule was not rejected atomically");
-        auto fit=retime(graph,{"fit_pipeline_retiming",0.75,"left"});
-        require(fit.met && fit.addedLatency && !fit.feedbackScheduled && fit.initiationInterval==1,"scoped fit broke stream contract");
+        auto floatingReport=retime(graph,{"floating_pipeline_retiming",0.75,"left"});
+        require(floatingReport.met && floatingReport.addedLatency && !floatingReport.feedbackScheduled && floatingReport.initiationInterval==1,"scoped floating retiming broke stream contract");
         require(graph.pipelines[1].latency==3,"scoped rule changed other stream");
         simulate(graph);
         auto leftLatency=graph.pipelines[0].latency;
-        retime(graph,{"fit_pipeline_retiming",0.85,""});
+        retime(graph,{"floating_pipeline_retiming",0.85,""});
         require(graph.pipelines[0].latency==leftLatency,"looser parent rule shortened an existing pipeline");
-        fit=retime(graph,{"fit_pipeline_retiming",0.65,""});
-        require(fit.met && graph.pipelines[1].latency>3,"whole design fit did not include second stream");
+        floatingReport=retime(graph,{"floating_pipeline_retiming",0.65,""});
+        require(floatingReport.met && graph.pipelines[1].latency>3,"whole design floating retiming did not include second stream");
         simulate(graph);
         std::ostringstream saved; graph.save(saved);
         Graph loaded; loaded.load(saved.str().c_str()); simulate(loaded);
         // Mapping must retain enough bindings to retime a loaded region again.
         graph=mapGates(std::move(loaded));
-        fit=retime(graph,{"fit_pipeline_retiming",0.60,""});
-        require(fit.met && fit.initiationInterval==1,"mapped stream cannot be retimed");
+        floatingReport=retime(graph,{"floating_pipeline_retiming",0.60,""});
+        require(floatingReport.met && floatingReport.initiationInterval==1,"mapped stream cannot be retimed");
         simulate(graph);
         auto named=original; named.clockContract=ClockContract::NamedEdges; named.clocks={{"clock",100}};
         for (auto& state:named.states) state.clock=0;
-        retime(named,{"fit_pipeline_retiming",0.75,""});
+        retime(named,{"floating_pipeline_retiming",0.75,""});
         for (const auto& state:named.states) require(state.clock==0,"stream lost clock ownership");
         simulate(named);
         Graph parent; parent.clockContract=ClockContract::RisingEdgeStep;
         addStream(parent,"parent_input",true);
-        auto parentFit=retime(parent,{"fit_pipeline_retiming",1.5,""});
+        auto parentReport=retime(parent,{"floating_pipeline_retiming",1.5,""});
         // A shallower mapper may fit by redistributing the existing stages.
         // Check the complete parent-fed path, rather than requiring extra
         // latency even when the original number of stages is sufficient.
-        require(parentFit.met && parentFit.before>1.5 && parentFit.after<=1.5 &&
+        require(parentReport.met && parentReport.before>1.5 && parentReport.after<=1.5 &&
                 parent.pipelines.front().generation>1,"parent input delay was not budgeted");
         simulate(parent);
         auto mixed=original; mixed.clockContract=ClockContract::NamedEdges; mixed.clocks={{"a",100},{"b",50}};
         for (auto& state:mixed.states) state.clock=0;
         mixed.states.front().clock=1; rejected=false;
-        try { retime(mixed,{"fit_pipeline_retiming",0.75,"left"}); }
+        try { retime(mixed,{"floating_pipeline_retiming",0.75,"left"}); }
         catch (const std::runtime_error&) { rejected=true; }
         require(rejected,"mixed-clock pipeline region was accepted");
         std::puts("stream retiming: floating feedback, scopes, independent regions, serialization, mapping, reset and stalls passed");

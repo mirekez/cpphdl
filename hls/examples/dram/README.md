@@ -84,7 +84,7 @@ For retimed gate-level Verilog:
 
 ```sh
 build/cpphdl --synth --top DramStream --module DramStream \
-  --retiming fit_pipeline_retiming --clock-period-ns 5 \
+  --retiming floating_pipeline_retiming --clock-period-ns 5 \
   --retime-module cpphdl_synth_top.calculate \
   --output build/dram-gates hls/examples/dram/DramStream.cpp
 ```

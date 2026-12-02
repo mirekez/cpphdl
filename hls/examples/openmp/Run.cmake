@@ -20,7 +20,7 @@ else()
     set(options --generated-dir "${WORK}/generated")
     if(FLOW STREQUAL "gates")
         set(options --synth --top PipelineTop --module PipelineTop --output "${WORK}/synth"
-            --cxx "${CXX}" --retiming fit_pipeline_retiming --clock-period-ns 2.0)
+            --cxx "${CXX}" --retiming floating_pipeline_retiming --clock-period-ns 2.0)
     endif()
     execute_process(COMMAND "${CPPHDL}" ${options} "${source}" -- "-I${ROOT}/include"
         -fopenmp ${HLS_PARSE_FLAGS}

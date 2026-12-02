@@ -34,7 +34,7 @@ OMP_NUM_THREADS=2 /tmp/openmp-example-clang
 build/cpphdl --generated-dir=build/openmp-rtl hls/examples/openmp/ParallelFor.cpp -- -Iinclude -fopenmp
 
 build/cpphdl --synth --top PipelineTop --module PipelineTop \
-  --output build/openmp-gates --retiming fit_pipeline_retiming \
+  --output build/openmp-gates --retiming floating_pipeline_retiming \
   --clock-period-ns 2.0 hls/examples/openmp/ParallelFor.cpp -- -Iinclude -fopenmp
 
 ctest --test-dir build -R '^hls_openmp_' --output-on-failure
@@ -95,7 +95,7 @@ Fixed canonical loops in a pipeline are elaborated; delayed wrappers retain thei
 does not introduce an FSM back-edge: independent lane calculations can overlap.
 Balanced reductions have logarithmic combine depth rather than a serial
 accumulator dependency. `ClockedPipeline` supplies the streaming handshake and
-stage boundaries; `fit_pipeline_retiming` subdivides the arithmetic further
+stage boundaries; `floating_pipeline_retiming` subdivides the arithmetic further
 using the selected clock-period estimate, while aligning result and tag paths.
 Use `ClockedMemory`/a memory controller separately for variable-latency DDR
 accesses; these pragmas do not invent additional external-memory ports.

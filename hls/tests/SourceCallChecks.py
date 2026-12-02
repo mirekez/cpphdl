@@ -52,7 +52,7 @@ def main():
             if raw.count('\\MultiplyAddReplacement #(')!=2*lanes:
                 raise AssertionError('OpenMP lanes/call sites lost from generated RTL')
             run([a.cpphdl,'--synth','--top','worker','--module','SourceCallTop','--cxx',a.cxx,
-                 '--output',work/'mapped','--retiming','fit_pipeline_retiming','--clock-period-ns','4',
+                 '--output',work/'mapped','--retiming','floating_pipeline_retiming','--clock-period-ns','4',
                  tests/'SourceCall.cpp','--',*defs,'-DSYNTHESIS'],work/'synth.log')
             timing=json.loads((work/'mapped/timing.json').read_text())
             replacements=timing['pipeline_replacements']
@@ -86,7 +86,7 @@ def main():
             stream_sv=list((stream/'raw').glob('cpphdl_hls_ClockedPipeline*.sv'))
             if len(stream_sv)!=1:raise AssertionError('missing generated source stream')
             run([a.cpphdl,'--synth','--top','worker','--module','SourceCallTop','--cxx',a.cxx,
-                 '--output',stream/'mapped','--retiming','fit_pipeline_retiming','--clock-period-ns','4',
+                 '--output',stream/'mapped','--retiming','floating_pipeline_retiming','--clock-period-ns','4',
                  tests/'SourceCall.cpp','--',*stream_defs,'-DSYNTHESIS'],stream/'synth.log')
             stream_timing=json.loads((stream/'mapped/timing.json').read_text())
             if len(stream_timing['pipeline_replacements'])!=2*lanes:

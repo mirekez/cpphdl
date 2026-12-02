@@ -36,7 +36,7 @@ def main():
             if not a.reuse:
                 if work.exists(): shutil.rmtree(work)
                 run([sys.executable,root/'synth/synthesize.py','--cpphdl',a.cpphdl,'--top',top,
-                    '--module',top,'--output',work,'--cxx',a.cxx,'--retiming','fit_pipeline_retiming',
+                    '--module',top,'--output',work,'--cxx',a.cxx,'--retiming','floating_pipeline_retiming',
                     '--clock-period-ns',str(period),source,'--','-I'+str(root)],a.work/f'synth-{period}.log')
             timing=json.loads((work/'timing.json').read_text())
             latency=timing['streaming_regions'][0]['latency'];latencies.append(latency)

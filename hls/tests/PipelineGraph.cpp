@@ -27,23 +27,23 @@ int main(int argc, char** argv) {
         if (!contract || arithmeticStages.size() < 2)
             throw std::runtime_error("pipeline must split live arithmetic, not just delay the result");
         auto timed = graph;
-        auto pass = cpphdl::synth::retime(timed,{"fit_pipeline_retiming",1000,""});
+        auto pass = cpphdl::synth::retime(timed,{"floating_pipeline_retiming",1000,""});
         if (pass.initiationInterval != 1 || pass.addedLatency || pass.feedbackScheduled)
             throw std::runtime_error("retiming changed the II=1 contract");
         bool rejected = false;
-        try { cpphdl::synth::retime(timed,{"fit_pipeline_retiming",0.01,""}); }
+        try { cpphdl::synth::retime(timed,{"floating_pipeline_retiming",0.01,""}); }
         catch (const std::runtime_error& error) { rejected = std::string(error.what()).find("overhead") != std::string::npos; }
         if (!rejected) throw std::runtime_error("retiming must not silently serialize a pipeline");
-        auto fitted = cpphdl::synth::retime(graph,{"fit_pipeline_retiming",1.5,""});
-        if (!fitted.met || !fitted.addedLatency || !fitted.insertedBits ||
-            fitted.initiationInterval != 1 || fitted.feedbackScheduled)
+        auto floatingReport = cpphdl::synth::retime(graph,{"floating_pipeline_retiming",1.5,""});
+        if (!floatingReport.met || !floatingReport.addedLatency || !floatingReport.insertedBits ||
+            floatingReport.initiationInterval != 1 || floatingReport.feedbackScheduled)
             throw std::runtime_error("streaming timing cuts must retain II=1");
         const auto latency = graph.pipelines.at(0).latency;
-        auto again = cpphdl::synth::retime(graph,{"fit_pipeline_retiming",1.5,""});
-        if (again.addedLatency) throw std::runtime_error("retiming an already fitted stream added stages");
+        auto again = cpphdl::synth::retime(graph,{"floating_pipeline_retiming",1.5,""});
+        if (again.addedLatency) throw std::runtime_error("retiming an already retimed stream added stages");
         graph = cpphdl::synth::mapGates(std::move(graph));
         cpphdl::synth::emitVerilog(graph,argv[1],"PipelineTop");
-        std::printf("LATENCY=%u estimated=%.3fns added=%u bits=%u\n",latency,fitted.after,fitted.addedLatency,fitted.insertedBits);
+        std::printf("LATENCY=%u estimated=%.3fns added=%u bits=%u\n",latency,floatingReport.after,floatingReport.addedLatency,floatingReport.insertedBits);
         std::printf("Pipeline graph: %zu arithmetic stages, II=1 contract retained\n",arithmeticStages.size());
         return 0;
     } catch (const std::exception& error) { std::fprintf(stderr,"%s\n",error.what()); return 1; }
