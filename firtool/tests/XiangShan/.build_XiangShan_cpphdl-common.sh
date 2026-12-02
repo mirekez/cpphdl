@@ -35,7 +35,7 @@ case "$mode" in
     case "${XIANGSHAN_NATIVE_MEMOIZE_DELTAS:-1}" in
       0) graph_options=(--no-memoize-deltas) ;;
       # The harness accesses graph storage exclusively through its ports.
-      1) graph_options=(--owned-memories) ;;
+      1) graph_options=(--memoize-deltas --owned-memories) ;;
       *) die "XIANGSHAN_NATIVE_MEMOIZE_DELTAS must be 0 or 1" ;;
     esac
     cxx=${CPPHDL_GRAPH_CXX:-${CXX:-c++}}
@@ -93,3 +93,6 @@ cmake -S "$test_root/runtime" -B "$mode_root" -DCMAKE_BUILD_TYPE=Release \
 cmake --build "$mode_root" --target cpphdl-XiangShan-sim --parallel "$build_jobs" \
   "${build_options[@]}" \
   2>&1 | tee "$mode_root/compile.log"
+if [[ $mode == native-graph ]]; then
+  "$mode_root/cpphdl-XiangShan-sim" --build-info
+fi

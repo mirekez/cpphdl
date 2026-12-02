@@ -9,11 +9,27 @@
 #endif
 #endif
 
+#include <cstdio>
 #include <memory>
+#include <string_view>
 
 long _system_clock = 0;
 
 namespace {
+#ifdef XIANGSHAN_NATIVE_GRAPH
+template<class Model>
+void print_build_info() {
+  unsigned threads = 1;
+  if constexpr (requires { Model::__cpphdl_thread_count; })
+    threads = Model::__cpphdl_thread_count;
+  std::printf("XiangShan native graph: threads=%u delta-memoization=%s write-tracking=%s "
+              "owned-memories=%s active-hosts=%u\n", threads,
+              Model::__cpphdl_delta_memoization ? "on" : "off",
+              Model::__cpphdl_write_tracking ? "on" : "off",
+              Model::__cpphdl_owned_memories ? "on" : "off", GraphSimulation::active_host_count);
+}
+#endif
+
 void simulate(uint64_t cycle) {
   const bool resetting = cycle < xiangshan::reset_cycles;
   ++_system_clock;
@@ -58,5 +74,10 @@ void simulate(uint64_t cycle) {
 } // namespace
 
 int main(int argc, char** argv) {
+#ifdef XIANGSHAN_NATIVE_GRAPH
+  print_build_info<cpphdl_native::Model>();
+  if (argc == 2 && std::string_view(argv[1]) == "--build-info")
+    return 0;
+#endif
   return xiangshan::run(argc, argv, simulate);
 }

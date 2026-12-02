@@ -10,6 +10,11 @@ export XIANGSHAN_WORKLOAD=${XIANGSHAN_WORKLOAD:-full}
 
 comparison_setup() {
   need readelf
+  case ${XIANGSHAN_NATIVE_MEMOIZE_DELTAS:-1} in
+    0) native_cache=off ;;
+    1) native_cache=on ;;
+    *) die "XIANGSHAN_NATIVE_MEMOIZE_DELTAS must be 0 or 1" ;;
+  esac
   select_workload "$XIANGSHAN_WORKLOAD"
   comparison_title="XiangShan RV64 matrix workload ($workload_dimensions)"
   comparison_signature="$expected"
@@ -21,15 +26,14 @@ comparison_setup() {
 comparison_has_build() (
   export XIANGSHAN_THREADS=$2
   source "$test_root/.XiangShan-common.sh"
-  has_static_cxx_runtime "$(simulator_path "$1")" || exit 1
+  sim=$(simulator_path "$1")
+  has_static_cxx_runtime "$sim" || exit 1
   if [[ $1 == verilator ]]; then
     grep -Eq "::threads\(\) const[[:space:]]*\{[[:space:]]*return ${sim_threads};" \
       "$optimized_root/verilator/obj/VSimTop.cpp"
   else
-    model="$(backend_directory native-graph)/partitions/model.h"
-    [[ -s "$model" ]] || exit 1
-    actual=$(sed -n 's/.*__cpphdl_thread_count = \([0-9]*\);/\1/p' "$model")
-    [[ ${actual:-1} == "$sim_threads" ]]
+    info=$("$sim" --build-info 2>/dev/null) || exit 1
+    [[ $info == "XiangShan native graph: threads=$sim_threads delta-memoization=$native_cache write-tracking=$native_cache owned-memories=$native_cache active-hosts="* ]]
   fi
 )
 
@@ -38,7 +42,7 @@ comparison_build() {
   if [[ $1 == native-graph ]]; then script=.build_XiangShan_cpphdl-native-graph.sh; fi
   XIANGSHAN_THREADS="$2" "$test_root/$script" || return
   comparison_has_build "$1" "$2" || {
-    echo "error: XiangShan $1 did not emit a $2-thread simulator" >&2
+    echo "error: XiangShan $1 did not emit a simulator with the requested $2-thread configuration" >&2
     return 1
   }
 }

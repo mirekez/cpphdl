@@ -6,6 +6,14 @@ import json
 from pathlib import Path
 import re
 
+EXTERNAL_NAME = re.compile(r'cpphdl_external_name = "([^"]+)";')
+
+
+def inert_external(name, declaration):
+    return (name in {"SimJTAG", "SDCardHelper", "imsic_csr_top", "LogPerfHelper"}
+            or (name.startswith("Difftest") and name != "DifftestTrapEvent"
+                and "// output" not in declaration))
+
 
 def replace_once(text, before, after):
     if text.count(before) != 1:
@@ -16,7 +24,7 @@ def replace_once(text, before, after):
 def prepare_model(directory):
     for header in sorted(directory.glob("*.h")):
         declaration = header.read_text()
-        match = re.search(r'cpphdl_external_name = "([^"]+)";', declaration)
+        match = EXTERNAL_NAME.search(declaration)
         if not match:
             continue
         name = match[1]
@@ -44,19 +52,27 @@ def prepare_model(directory):
                 f"void {header.stem}::_assign() {{\n"
                 "  Q = _ASSIGN(CK() & (E() | TE()));\n}\n"
             )
-        elif name in {"SimJTAG", "SDCardHelper", "imsic_csr_top", "LogPerfHelper"}:
-            # The matrix workload uses no JTAG, SD card, AIA interrupts,
-            # or hardware logging. Their outputs stay at the idle value.
+        elif inert_external(name, declaration):
             continue
-        elif not (name.startswith("Difftest") and "// output" not in declaration):
+        elif name != "DifftestTrapEvent" or "// output" in declaration:
             raise ValueError(f"no XiangShan simulation model for external module {name}")
 
 
 def graph_hosts(graph, generated):
     hosts = json.loads((graph / "hosts.json").read_text())
+    idle_types = set()
+    for name in {host["type"] for host in hosts}:
+        declaration = (generated / (name + '.h')).read_text()
+        match = EXTERNAL_NAME.search(declaration)
+        if match and inert_external(match[1], declaration):
+            idle_types.add(name)
+    active = [host for host in hosts if host["type"] not in idle_types]
+    idle_outputs = [f'    model.h{host["index"]}_{port["name"]}.fill(0);'
+                    for host in hosts if host["type"] in idle_types
+                    for port in host["ports"] if port["direction"] == "output"]
     lines = ['#pragma once', '#include "model.h"', '#include "runtime.h"',
              '#include <cpphdl_graph_ports.h>']
-    types = sorted({host["type"] for host in hosts})
+    types = sorted({host["type"] for host in active})
     lines.extend(f'#include "{name}.h"' for name in types)
     (graph / "host-sources.txt").write_text(
         "".join(f"{generated / (name + '.cpp')}\n" for name in types)
@@ -66,14 +82,15 @@ def graph_hosts(graph, generated):
         'class GraphSimulation {',
         '  cpphdl_native::Model model;',
     ])
-    for host in hosts:
+    for host in active:
         ident = f'h{host["index"]}'
         lines.append(f'  {host["type"]} {ident};')
         for port in host["ports"]:
             if port["direction"] == "input":
                 lines.append(f'  cpphdl::logic<{port["width"]}> {ident}_{port["name"]} = 0;')
-    lines.extend(['', 'public:', '  GraphSimulation() {'])
-    for host in hosts:
+    lines.extend(['', 'public:', f'  static constexpr unsigned active_host_count = {len(active)};',
+                  '  GraphSimulation() {', *idle_outputs])
+    for host in active:
         ident = f'h{host["index"]}'
         for port in host["ports"]:
             if port["direction"] == "input":
@@ -89,7 +106,7 @@ def graph_hosts(graph, generated):
         '    model.r_clock[0] = 1;',
         '    model.r_reset[0] = resetting;',
     ])
-    for host in hosts:
+    for host in active:
         ident = f'h{host["index"]}'
         for port in host["ports"]:
             signal = port["name"]
@@ -100,17 +117,17 @@ def graph_hosts(graph, generated):
         '      if (!resetting && model.r_difftest_uart_out_valid[0])',
         '        xiangshan::uart_byte(model.r_difftest_uart_out_ch[0]);',
     ])
-    for host in hosts:
+    for host in active:
         ident = f'h{host["index"]}'
         for port in host["ports"]:
             if port["direction"] == "input":
                 signal = port["name"]
                 lines.append(f'      unpack({ident}_{signal}, model.{ident}_{signal});')
-    for host in hosts:
+    for host in active:
         index = host["index"]
         lines.append(f'      if (model.host_control_{index}_enable[0])')
         lines.append(f'        h{index}._work(model.host_control_{index}_work_reset[0]);')
-    for host in hosts:
+    for host in active:
         lines.append(f'      h{host["index"]}._strobe();')
     lines.extend(['    });', '  }', '};', ''])
     (graph / "graph_hosts.h").write_text("\n".join(lines))

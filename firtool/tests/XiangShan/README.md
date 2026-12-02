@@ -96,6 +96,10 @@ UART, and trap interfaces.
   backends. The default is one.
 - The native graph uses delta memoization and invalidates its internal RAM
   read caches on writes. The host harness accesses the graph through ports.
+  The harness initializes disabled host outputs to zero and skips their
+  callbacks during simulation. The simulator prints its thread count,
+  memoization, write tracking, memory ownership, and active host count at startup
+  and via `--build-info`.
   Set `XIANGSHAN_NATIVE_MEMOIZE_DELTAS=0` when building an uncached comparison.
 - `XIANGSHAN_TIMEOUT` and `XIANGSHAN_MAX_CYCLES` default to `7200s` and
   `100000000`. They apply to every backend.
