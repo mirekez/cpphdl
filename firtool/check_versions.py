@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only validation of the integration's committed revision lock."""
+"""Validate the integration's committed revision lock and initialize fresh submodules."""
 import argparse
 import json
 from pathlib import Path, PurePosixPath
@@ -28,9 +28,10 @@ def load_lock():
     return lock
 
 
-def check_repo(root, spec):
+def check_repo(root, spec, init_submodules=False):
     required = set(spec.get('required_submodules', []))
     overrides = spec.get('overrides', {})
+    requested = required | overrides.keys()
     checked = set()
     declared = set()
 
@@ -57,14 +58,24 @@ def check_repo(root, spec):
             relative = f'{path}/{name}' if path else name
             declared.add(relative)
             child = repo / name
+            pinned = overrides.get(relative, revision)
+            is_required = relative in required or any(relative.startswith(parent + '/')
+                                                       for parent in required)
+            needs_init = is_required or relative in requested or any(
+                parent.startswith(relative + '/') for parent in requested)
+            if init_submodules and needs_init and not (child / '.git').exists():
+                git(repo, 'submodule', 'update', '--init', '--checkout', '--depth=1', '--', name)
+                if pinned != revision:
+                    git(child, 'fetch', '--depth=1', 'origin', pinned)
+                    git(child, 'checkout', '--detach', pinned)
             if not (child / '.git').exists():
-                if relative in required or any(relative.startswith(parent + '/') for parent in required):
+                if is_required:
                     raise ValueError(f'{child}: required submodule is not initialized')
                 if child.exists() and (not child.is_dir() or any(
                         item.is_symlink() or not item.is_dir() for item in child.rglob('*'))):
                     raise ValueError(f'{child}: populated submodule has no Git checkout')
                 continue
-            visit(child, overrides.get(relative, revision), relative, (*ancestors, real))
+            visit(child, pinned, relative, (*ancestors, real))
 
     visit(root, spec['commit'])
     if required - checked:
@@ -90,6 +101,8 @@ def main():
     parser.add_argument('root', nargs='?', type=Path)
     parser.add_argument('--component', choices=('chipyard', 'circt', 'sdk'), default='chipyard')
     parser.add_argument('--print-version', choices=('chipyard', 'circt', 'sdk'))
+    parser.add_argument('--init-submodules', action='store_true',
+                        help='initialize required submodules in a fresh Chipyard checkout')
     parser.add_argument('--quiet', action='store_true')
     args = parser.parse_args()
     try:
@@ -100,11 +113,13 @@ def main():
             return 0
         if args.root is None:
             parser.error('root is required for validation')
+        if args.init_submodules and args.component != 'chipyard':
+            parser.error('--init-submodules requires the chipyard component')
         if args.component == 'sdk':
             check_sdk(args.root, lock['circt']['sdk_version'])
             description = f'CIRCT SDK {lock["circt"]["sdk_version"]}'
         else:
-            count = check_repo(args.root, lock[args.component])
+            count = check_repo(args.root, lock[args.component], args.init_submodules)
             description = f'{args.component} ({count} {"repository" if count == 1 else "repositories"})'
         if not args.quiet:
             print(f'Pinned {description} verified: {args.root}')

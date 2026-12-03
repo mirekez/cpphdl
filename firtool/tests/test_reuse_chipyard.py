@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Exercise bootstrap safety without running compilers or touching real checkouts."""
+import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 import unittest
-from version_fixture import configure_product, commit
+from version_fixture import configure_product, commit, git
 
 SCRIPT = Path(__file__).resolve().parents[1] / '.build_chipyard.sh'
 
@@ -28,13 +29,20 @@ class ReuseChipyardTest(unittest.TestCase):
         self.source = self.base / 'existing chipyard'
         (self.source / 'sims/verilator').mkdir(parents=True)
         (self.source / 'build.sbt').write_text('local changes\n')
+        (self.source / 'env.sh').touch()
         subprocess.run(['git', '-C', str(self.source), 'init', '-q'], check=True)
         configure_product(self.product, self.source)
         prefix = self.source / '.conda-env/riscv-tools'
-        for name in ('lib/libfesvr.a', 'bin/riscv64-unknown-elf-gcc'):
+        for name in ('lib/libfesvr.a', 'lib/libriscv.a', 'riscv64-unknown-elf/lib/htif_nano.specs',
+                     'bin/riscv64-unknown-elf-gcc'):
             path = prefix / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.touch()
+        (prefix / 'bin/riscv64-unknown-elf-gcc').chmod(0o755)
+        verilator = prefix.parent / 'bin/verilator'
+        verilator.parent.mkdir()
+        verilator.touch()
+        verilator.chmod(0o755)
         self.marker = self.source / '.conda-env/keep-me'
         self.marker.write_text('prepared environment\n')
         self.log = self.base / 'calls'
@@ -49,6 +57,69 @@ class ReuseChipyardTest(unittest.TestCase):
     def run_bootstrap(self):
         return subprocess.run(['bash', str(self.product / SCRIPT.name)],
                               env=self.env, text=True, capture_output=True)
+
+    def use_local_upstream(self):
+        del self.env['CHIPYARD_SOURCE_DIR']
+        fixture_home = self.base / 'home'
+        fixture_home.mkdir()
+        self.env.update(HOME=str(fixture_home), GIT_ALLOW_PROTOCOL='file', GIT_CONFIG_COUNT='1',
+                        GIT_CONFIG_KEY_0=f'url.{self.source.as_uri()}.insteadOf',
+                        GIT_CONFIG_VALUE_0='https://github.com/ucb-bar/chipyard.git')
+        (self.source / 'sims/verilator/Makefile').touch()
+
+    def test_fresh_checkout_uses_pin_and_nested_overrides(self):
+        self.use_local_upstream()
+        library = self.base / 'library'
+        rocket = self.base / 'rocket'
+        for repo in (library, rocket):
+            repo.mkdir()
+            git(repo, 'init', '-q')
+        (library / 'base').touch()
+        commit(library)
+        git(rocket, '-c', 'protocol.file.allow=always', 'submodule', 'add',
+            str(library), 'dependencies/library')
+        commit(rocket)
+        git(self.source, '-c', 'protocol.file.allow=always', 'submodule', 'add',
+            str(rocket), 'generators/rocket')
+        commit(self.source)
+        lock = configure_product(self.product, self.source)
+
+        (self.source / 'moving-head').touch()
+        commit(self.source)
+        (rocket / 'rocket-override').touch()
+        (library / 'library-override').touch()
+        lock['chipyard'].update(required_submodules=['generators/rocket'], overrides={
+            'generators/rocket': commit(rocket),
+            'generators/rocket/dependencies/library': commit(library),
+        })
+        (self.product / 'revisions.json').write_text(json.dumps(lock))
+
+        result = self.run_bootstrap()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        checkout = self.product / 'chipyard'
+        self.assertFalse(checkout.is_symlink())
+        self.assertEqual(git(checkout, 'rev-parse', 'HEAD'), lock['chipyard']['commit'])
+        self.assertEqual(git(checkout, 'rev-parse', '--abbrev-ref', 'HEAD'), 'HEAD')
+        for path, revision in lock['chipyard']['overrides'].items():
+            self.assertEqual(git(checkout / path, 'rev-parse', 'HEAD'), revision)
+
+    def test_failed_fetch_can_be_retried(self):
+        self.use_local_upstream()
+        commit(self.source)
+        lock = configure_product(self.product, self.source)
+        lock_file = self.product / 'revisions.json'
+        valid_lock = lock_file.read_text()
+        lock['chipyard']['commit'] = '0' * 40
+        lock_file.write_text(json.dumps(lock))
+
+        result = self.run_bootstrap()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.product / 'chipyard').exists())
+        self.assertEqual(list((self.product / '.cache').iterdir()), [])
+
+        lock_file.write_text(valid_lock)
+        result = self.run_bootstrap()
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_reuse_and_repeat_preserve_checkout(self):
         for _ in range(2):
@@ -67,6 +138,32 @@ class ReuseChipyardTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('build_simulator', result.stdout)
         self.assertFalse(self.log.exists())
+
+    def test_missing_environment_and_fesvr_are_prepared_once(self):
+        (self.source / '.conda-env/bin/verilator').unlink()
+        (self.source / '.conda-env/riscv-tools/lib/libfesvr.a').unlink()
+        command = '''
+source "$1"
+apply_local_fixes() { :; }
+make_conda_env() {
+  echo conda >> "$TEST_LOG"
+  touch .conda-env/bin/verilator
+  chmod +x .conda-env/bin/verilator
+}
+source_chipyard_env() { :; }
+configure_host_compilers() { :; }
+install_fesvr_and_libgloss() {
+  echo fesvr >> "$TEST_LOG"
+  touch "$RISCV/lib/libfesvr.a"
+}
+prepare_chipyard_environment
+prepare_chipyard_environment
+'''
+        result = subprocess.run(['bash', '-c', command, '_', str(self.product / SCRIPT.name)],
+                                env=self.env, capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.log.read_text().splitlines(), ['conda', 'fesvr'])
+        self.assertEqual(self.marker.read_text(), 'prepared environment\n')
 
     def test_build_without_simulation(self):
         self.env['CHIPYARD_RUN_SMOKE_TESTS'] = '0'

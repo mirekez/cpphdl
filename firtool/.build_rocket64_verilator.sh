@@ -15,24 +15,24 @@ if [ ! -f "$PRODUCT_ROOT/.build_chipyard.sh" ]; then
   echo "error: missing $PRODUCT_ROOT/.build_chipyard.sh" >&2
   exit 1
 fi
-if [ ! -e "$CHIPYARD_ROOT/.git" ]; then
-  echo "error: missing Chipyard checkout at $CHIPYARD_ROOT" >&2
-  echo "run $PRODUCT_ROOT/.build_chipyard.sh first" >&2
-  exit 1
-fi
-if [ ! -f "$CHIPYARD_ROOT/env.sh" ] || [ ! -x "$CHIPYARD_ROOT/.conda-env/bin/verilator" ]; then
-  echo "error: Chipyard environment is not installed" >&2
-  echo "run $PRODUCT_ROOT/.build_chipyard.sh first" >&2
-  exit 1
-fi
-
 # Loading the product build library changes directory to the Chipyard root.
 # shellcheck disable=SC1091
 source "$PRODUCT_ROOT/.build_chipyard.sh"
 
 require_clean_enough_checkout
+prepare_chipyard_environment
 apply_local_fixes
 source_chipyard_env
+export RISCV="$ROOT/.conda-env/riscv-tools"
+export PATH="$RISCV/bin:$PATH"
+sdk=${CPPHDL_CIRCT_PREFIX:-"$ROOT/tools/circt-cpphdl-sdk"}
+if [[ -z ${FIRTOOL_BIN:-} ]]; then
+  if [[ -x "$sdk/bin/firtool" ]]; then
+    export FIRTOOL_BIN="$sdk/bin/firtool"
+  else
+    install_circt
+  fi
+fi
 configure_host_compilers
 
 step "Generate RocketConfig SystemVerilog"

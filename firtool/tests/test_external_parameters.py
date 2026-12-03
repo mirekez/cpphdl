@@ -13,6 +13,7 @@ FIR = '''circuit ParameterTest:
     parameter DEFAULT = 7
     parameter NEGATIVE = -1
     parameter FORMAT = "reader=%d"
+    parameter PERIOD = -2.125
   module ParameterTest:
     output out: UInt<32>
     inst reader of ParameterReader
@@ -24,6 +25,7 @@ static_assert(std::string_view(ParameterReader::cpphdl_external_name) == "parame
 static_assert(uint64_t(ParameterReader::cpphdl_parameter_DEFAULT) == 7);
 static_assert(uint64_t(ParameterReader::cpphdl_parameter_NEGATIVE) == 0xffffffffULL);
 static_assert(std::string_view(ParameterReader::cpphdl_parameter_FORMAT) == "reader=%d");
+static_assert(ParameterReader::cpphdl_parameter_PERIOD == -2.125);
 int main() {}
 '''
 
@@ -39,10 +41,10 @@ def main():
         subprocess.run([str(args.firtool.resolve()), '--split-cpphdl', '-o='+str(work/'generated'),
                         str(work/'test.fir')], check=True)
         (work/'check.cpp').write_text(CHECK)
-        subprocess.run([args.cxx, '-std=c++23', '-I'+str(ROOT/'include'),
+        subprocess.run([args.cxx, '-std=c++17', '-I'+str(ROOT/'include'),
                         '-I'+str(work/'generated'), str(work/'check.cpp'), '-o', str(work/'check')], check=True)
         subprocess.run([str(work/'check')], check=True)
-        print('External integer/string parameters and Verilog name PASSED')
+        print('External integer, string, and real parameters and Verilog name PASSED')
 
 
 if __name__ == '__main__':

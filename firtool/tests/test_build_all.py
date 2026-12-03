@@ -16,17 +16,25 @@ class BuildAll(unittest.TestCase):
         self.product = Path(self.temp.name)
         shutil.copy2(ROOT / '.build_all.sh', self.product / '.build_all.sh')
         self.log = self.product / 'calls'
-        (self.product / '.build_chipyard.sh').write_text(
-            'step() { printf "%s\\n" "$*"; }\n'
+        chipyard = self.product / '.build_chipyard.sh'
+        chipyard.write_text(
+            '#!/bin/bash\nstep() { printf "%s\\n" "$*"; }\n'
             'require_clean_enough_checkout() { printf "validate\\n" >> "$TEST_LOG"; '
-            '[[ "${FAIL_AT:-}" != validate ]]; }\n')
+            '[[ "${FAIL_AT:-}" != validate ]]; }\n'
+            'if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then\n'
+            '  printf ".build_chipyard.sh\\n" >> "$TEST_LOG"\n'
+            '  [[ "$CHIPYARD_RUN_SMOKE_TESTS" == 0 && "${FAIL_AT:-}" != .build_chipyard.sh ]]\n'
+            'fi\n')
+        chipyard.chmod(0o755)
         self.builds = ['.chipyard_cpphdl_patch.sh', '.build_rocket64_verilator.sh',
-                       '.build_rocket64_cpphdl.sh', '.build_rocket64_cpphdl-optimize-combs.sh',
+                       chipyard.name, '.build_rocket64_cpphdl-optimize-combs.sh',
                        '.build_rocket64_cpphdl-native-graph.sh']
         self.runs = ['.run_rocket64_verilator.sh', '.run_rocket64_cpphdl.sh',
                      '.run_rocket64_cpphdl-optimize-combs.sh', '.run_rocket64_cpphdl-native-graph.sh']
         for name in self.builds + self.runs:
             script = self.product / name
+            if script == chipyard:
+                continue
             script.write_text('#!/bin/bash\nname=${0##*/}\n'
                               'printf "%s\\n" "$name" >> "$TEST_LOG"\n'
                               '[[ "${FAIL_AT:-}" != "$name" ]]\n')

@@ -87,6 +87,8 @@ done
 step "Apply Chipyard C++HDL integration"
 apply_once "$chipyard_root" "$chipyard_patch" Chipyard
 apply_once "$chipyard_root" "$script_dir/chipyard_cpphdl_options.patch" "Chipyard runtime options"
+apply_once "$chipyard_root" "$script_dir/chipyard_cpphdl_firtool_zlib.patch" "Chipyard firtool zlib linkage"
+apply_once "$chipyard_root" "$script_dir/chipyard_cpphdl_graph_runtime.patch" "Chipyard graph compiler runtime"
 
 step "Reuse or fetch pinned CIRCT/firtool sources"
 if [[ ! -e "$circt_dir/.git" ]]; then
@@ -109,6 +111,7 @@ fi
 
 step "Apply direct firtool-to-C++HDL exporter"
 apply_once "$circt_dir" "$firrtl_patch" firtool
+apply_once "$circt_dir" "$script_dir/firrtl_cpphdl_real_params.patch" "firtool real parameters"
 
 step "Prepare matching prebuilt CIRCT SDK"
 export CPPHDL_CIRCT_PREFIX=${CPPHDL_CIRCT_PREFIX:-"$chipyard_root/tools/circt-cpphdl-sdk"}

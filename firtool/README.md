@@ -5,16 +5,18 @@ simulators. The SystemVerilog/Verilator flow is retained for comparison.
 
 ## Requirements
 
-Use a prepared Chipyard checkout with its Conda environment, RISC-V toolchain,
-and required submodules installed. The default location is
-`$HOME/chipyard/chipyard`; `CHIPYARD_SOURCE_DIR` selects another checkout when
-creating the `firtool/chipyard` link. An existing link is not retargeted.
+The bootstrap clones Chipyard into `firtool/chipyard` at the commit in
+[revisions.json](revisions.json) and initializes the required submodules at
+their pinned revisions. If `$HOME/chipyard/chipyard` already contains a
+prepared checkout, the bootstrap links to it. Set `CHIPYARD_SOURCE_DIR` to
+select a different prepared checkout. Have `conda` on `PATH` for a fresh build.
+The build installs Chipyard's pinned lean Conda environment and RISC-V tools
+when needed.
 
-Build/run scripts enforce the exact revisions in [revisions.json](revisions.json),
-including nested submodules and the Rocket/Diplomacy overrides. CIRCT uses the
-matching `firtool-1.75.0` SDK. Wrong revisions stop execution; existing repositories
-are not switched or cleaned, and local patches at the pinned commits are preserved.
-The installer builds a separate exporter without replacing Chipyard's firtool.
+Build and run scripts validate the pinned revisions, including nested submodules
+and the Rocket and Diplomacy overrides. Existing checkouts at the pinned commits
+retain their local patches. CIRCT uses the matching `firtool-1.75.0` SDK, and the
+installer builds a separate exporter for C++HDL.
 
 ## Build and Run
 
@@ -26,8 +28,9 @@ cmake --build ../build --target cpphdl --parallel 2
 ```
 
 This validates the checkout, applies the integration/exporter patches, prepares
-the SDK, builds firtool, then builds and tests all four backends. Omit
-`--run-tests` to build only. Existing build artifacts are reused incrementally.
+the SDK, builds firtool, then builds all four backends. The plain C++HDL step
+invokes `.build_chipyard.sh`. With `--run-tests`, the matrix smoke tests run
+after all builds finish. Existing build artifacts are reused incrementally.
 
 | Backend | Flow | Build Script | Run Script |
 | --- | --- | --- | --- |
@@ -42,7 +45,7 @@ models for UART, TSI and DRAM. Individual build scripts do not run tests.
 
 ### Useful Controls
 
-- `CHIPYARD_BUILD_JOBS`: Verilator build parallelism.
+- `CHIPYARD_BUILD_JOBS`: RISC-V library and Verilator build parallelism.
 - `CPPHDL_BUILD_JOBS`, `CPPHDL_FIRTOOL_JOBS`, `CPPHDL_GRAPH_JOBS`: C++ compilation,
   exporter compilation, and graph-extraction jobs, respectively. Defaults are 1.
 - `CPPHDL_OPTIMIZE_THREADS`: native-graph execution threads, including the caller;

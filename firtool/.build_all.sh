@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Prepared checkouts only; every entry point enforces revisions.json.
+# Bootstrap or reuse the Chipyard checkout pinned in revisions.json.
 set -euo pipefail
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 run_tests=0
@@ -29,8 +29,8 @@ step "2/6 Apply integration/exporter patches, prepare pinned SDK, build firtool"
 step "3/6 Build SystemVerilog/Verilator"
 "$script_dir/.build_rocket64_verilator.sh"
 
-step "4/6 Build plain C++HDL"
-"$script_dir/.build_rocket64_cpphdl.sh"
+step "4/6 Build plain C++HDL via .build_chipyard.sh"
+CHIPYARD_RUN_SMOKE_TESTS=0 "$script_dir/.build_chipyard.sh"
 
 step "5/6 Build optimized-comb C++HDL"
 "$script_dir/.build_rocket64_cpphdl-optimize-combs.sh"

@@ -1,17 +1,35 @@
 #!/usr/bin/env bash
-# Reuse a prepared Chipyard checkout without cloning, resetting, or cleaning it.
+# Bootstrap the pinned Chipyard sources or reuse a prepared checkout.
 set -euo pipefail
 product_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 cpphdl_root=$(cd -- "$product_root/.." && pwd -P)
 link="$product_root/chipyard"
 source_dir=${CHIPYARD_SOURCE_DIR:-"$HOME/chipyard/chipyard"}
+
+clone_chipyard() (
+  revision=$(python3 "$product_root/check_versions.py" --print-version chipyard)
+  printf '\n==> Cloning Chipyard at %s\n' "$revision"
+  mkdir -p -- "$product_root/.cache"
+  stage=$(mktemp -d "$product_root/.cache/chipyard.XXXXXX")
+  trap 'rm -rf -- "$stage"' EXIT
+  git init --quiet "$stage"
+  git -C "$stage" remote add origin https://github.com/ucb-bar/chipyard.git
+  git -C "$stage" fetch --depth=1 origin "$revision"
+  git -C "$stage" checkout --detach "$revision"
+  python3 "$product_root/check_versions.py" "$stage" --init-submodules --quiet
+  mv -T -n -- "$stage" "$link"
+)
+
 if [[ ! -e "$link" && ! -L "$link" ]]; then
-  [[ -f "$source_dir/build.sbt" && -d "$source_dir/sims/verilator" ]] || {
+  if [[ -f "$source_dir/build.sbt" && -d "$source_dir/sims/verilator" ]]; then
+    source_dir=$(cd -- "$source_dir" && pwd -P)
+    ln -s -- "$source_dir" "$link"
+  elif [[ -n "${CHIPYARD_SOURCE_DIR:-}" ]]; then
     echo "error: set CHIPYARD_SOURCE_DIR to an existing, prepared Chipyard checkout" >&2
     exit 1
-  }
-  source_dir=$(cd -- "$source_dir" && pwd -P)
-  ln -s -- "$source_dir" "$link"
+  else
+    clone_chipyard
+  fi
 fi
 [[ -f "$link/build.sbt" && -d "$link/sims/verilator" ]] || {
   echo "error: $link does not resolve to a Chipyard checkout; left untouched" >&2
@@ -22,11 +40,8 @@ if [[ -n "${CHIPYARD_SOURCE_DIR:-}" && "$root" != "$(cd -- "$source_dir" && pwd 
   echo "error: $link points to $root, not CHIPYARD_SOURCE_DIR; left untouched" >&2
   exit 1
 fi
-printf '\n==> Reusing Chipyard: %s\n' "$root"
+printf '\n==> Using Chipyard: %s\n' "$root"
 PRODUCT_ROOT="$product_root"
-ROOT="$root"
-cd "$ROOT"
-
 ROOT="$root"
 cd "$ROOT"
 
@@ -100,7 +115,7 @@ make_with_sbt_retry() {
       return 0
     fi
 
-    if grep -Eq 'Connection timed out|Server access Error|No Scala version specified|Error during sbt execution|sbt-.*\.pom|repo1\.maven\.org' "$log"; then
+    if grep -Eq 'Connection timed out|Read timed out|Server access Error|No Scala version specified|Error during sbt execution' "$log"; then
       clean_sbt_boot_after_failure
       if [ "$attempt" -lt "$attempts" ]; then
         echo "SBT dependency bootstrap failed transiently; sleeping ${delay}s before retry"
@@ -125,6 +140,8 @@ source_chipyard_env() {
   # shellcheck disable=SC1091
   source env.sh
   set -u
+  # Conda can leave another environment's bin directory ahead of the active one.
+  export PATH="$ROOT/.conda-env/bin:$PATH"
 }
 
 deactivate_local_conda_env() {
@@ -373,9 +390,7 @@ prepare_submodule_path() {
   fi
 }
 
-apply_local_fixes() {
-  step "Apply local Rocket-only setup/build fixes"
-
+patch_conda_setup() {
   # Keep the conda sysroot pinned to the lockfile's available package.
   sed -i 's/^\([[:space:]]*-[[:space:]]*sysroot_linux-64=\).*/\12.34 # need to be close to system glibc for VCS compatibility/' \
     conda-reqs/chipyard-base.yaml
@@ -383,12 +398,14 @@ apply_local_fixes() {
   # build-setup.sh used to rewrite sysroot_linux-64 from 2.34 to the host glibc
   # version and then regenerate the lockfile. On this host that selected 2.35,
   # which is not available in the conda channels. Trust the existing lockfile.
-  for f in build-setup.sh scripts/build-setup.sh; do
-    if ! grep -q 'using existing lockfile' "$f"; then
-      perl -0pi -e 's/if \[ "\$SYS_GLIBC" != "\$DEFAULT_GLIBC" \]; then/if [ "$SYS_GLIBC" != "$DEFAULT_GLIBC" ] \&\& [ ! -f "$LOCKFILE" ]; then/' "$f"
-      perl -0pi -e 's/(\n[ \t]*\$CYDIR\/scripts\/generate-conda-lockfiles\.sh\n[ \t]*exit_if_last_command_failed\n)/$1    elif [ "$SYS_GLIBC" != "$DEFAULT_GLIBC" ]; then\n        echo "System glibc ($SYS_GLIBC) differs from pinned conda sysroot ($DEFAULT_GLIBC); using existing lockfile $LOCKFILE"\n/' "$f"
-    fi
-  done
+  local setup=scripts/build-setup.sh
+  sed -i 's/if \[ "$SYS_GLIBC" != "$DEFAULT_GLIBC" \]; then/if [ "$SYS_GLIBC" != "$DEFAULT_GLIBC" ] \&\& [ ! -f "$LOCKFILE" ]; then/' "$setup"
+  # conda-lock 2.5.7 imports Python modules removed by Python 3.15.
+  sed -i 's/\(conda create -y -p \$CONDA_LOCK_ENV_PATH -c conda-forge \)\(\$(grep\)/\1python=3.11 \2/' "$setup"
+}
+
+apply_local_fixes() {
+  step "Apply local Rocket-only setup/build fixes"
 
   # Partially initialized optional accelerator submodules make SBT compile
   # Gemmini/Radiance/etc. and their deps. For normal Rocket, disable optional
@@ -430,14 +447,14 @@ apply_local_fixes() {
   fi
   sed -i '/with rerocc\.CanHaveReRoCCTiles/d' \
     generators/chipyard/src/main/scala/DigitalTop.scala
-  sed -i '/import shuttle\.common\.ShuttleTileAttachParams/d' \
+  sed -i -E '/^import shuttle\.common\.(ShuttleTileAttachParams|\{ShuttleTileAttachParams\})$/d' \
     generators/chipyard/src/main/scala/config/fragments/TileFragments.scala
   perl -0pi -e 's/\n    case tp: ShuttleTileAttachParams => tp\.copy\(tileParams = tp\.tileParams\.copy\(\n      traceParams = Some\(tp\.tileParams\.traceParams\.get\.copy\(useArbiterMonitor = true\)\)\)\)//' \
     generators/chipyard/src/main/scala/config/fragments/TileFragments.scala
   perl -0pi -e 's/    val enableSFCFIRRTLEmissionPasses = if \(view\[ChipyardOptions\]\(annotations\)\.enableSFCFIRRTLEmission\) \{\n      Seq\(Dependency\[chipyard\.stage\.phases\.LegacyFirrtl2Emission\]\)\n    \} else \{\n      Seq\.empty\n    \}/    val enableSFCFIRRTLEmissionPasses = Seq.empty/' \
     tools/stage/src/main/scala/ChipyardStage.scala
 
-  if grep -Eq 'rerocc\.CanHaveReRoCCTiles|import shuttle\.common\.ShuttleTileAttachParams|Dependency\[chipyard\.stage\.phases\.LegacyFirrtl2Emission\]' \
+  if grep -Eq 'rerocc\.CanHaveReRoCCTiles|^import shuttle\.common\..*ShuttleTileAttachParams|Dependency\[chipyard\.stage\.phases\.LegacyFirrtl2Emission\]' \
       generators/chipyard/src/main/scala/DigitalTop.scala \
       generators/chipyard/src/main/scala/config/fragments/TileFragments.scala \
       tools/stage/src/main/scala/ChipyardStage.scala; then
@@ -484,24 +501,45 @@ init_critical_submodules() {
 }
 
 make_conda_env() {
-  step "Create/update lean local conda environment"
-  remove_conda_setup_dirs
+  step "Install the pinned Chipyard Conda environment"
+  local dir backup
+  for dir in .conda-env .conda-lock-env; do
+    if [[ -e "$dir" || -L "$dir" ]]; then
+      if [[ -z "${backup:-}" ]]; then
+        mkdir -p "$PRODUCT_ROOT/.cache"
+        backup=$(mktemp -d "$PRODUCT_ROOT/.cache/chipyard-conda.XXXXXX")
+        printf 'Saving previous Chipyard Conda directories in %s\n' "$backup"
+      fi
+      mv -- "$dir" "$backup/"
+    fi
+  done
 
-  if [ ! -f env.sh ] || [ ! -x .conda-env/bin/conda ]; then
-    set +u
-    ./build-setup.sh \
-      --use-lean-conda \
-      --skip-submodules \
-      -s 2 \
-      --skip-toolchain \
-      --skip-circt \
-      --skip-precompile \
-      --skip-clean
-    set -u
+  patch_conda_setup
+  ./build-setup.sh \
+    --use-lean-conda \
+    --skip-submodules \
+    --skip-toolchain \
+    --skip-circt \
+    --skip-precompile \
+    --skip-clean
+}
+
+prepare_chipyard_environment() (
+  local riscv="$ROOT/.conda-env/riscv-tools"
+  if [[ ! -f env.sh || ! -x .conda-env/bin/verilator || ! -x "$riscv/bin/riscv64-unknown-elf-gcc" ]]; then
+    apply_local_fixes
+    make_conda_env
   fi
 
-  source_chipyard_env
-}
+  if [[ ! -f "$riscv/lib/libfesvr.a" || ! -f "$riscv/lib/libriscv.a" ||
+        ! -f "$riscv/riscv64-unknown-elf/lib/htif_nano.specs" ]]; then
+    source_chipyard_env
+    export RISCV="$riscv"
+    export PATH="$RISCV/bin:$PATH"
+    configure_host_compilers
+    install_fesvr_and_libgloss
+  fi
+)
 
 install_circt() {
   step "Install pinned CIRCT/firtool if missing"
@@ -521,11 +559,8 @@ install_circt() {
 
 install_fesvr_and_libgloss() {
   step "Install FESVR headers/libfesvr and Chipyard libgloss HTIF support"
-  source_chipyard_env
+  local build_jobs="${CHIPYARD_BUILD_JOBS:-1}"
 
-  /usr/bin/rm -rf toolchains/riscv-tools/riscv-isa-sim/build
-  /usr/bin/rm -f "$RISCV"/lib/libriscv.so* "$RISCV"/lib/libfesvr.* \
-    "$RISCV"/lib/libsoftfloat.so* "$RISCV"/lib/libdisasm.so* "$RISCV"/lib/libcustomext.so*
   (
     cd toolchains/riscv-tools/riscv-isa-sim
     mkdir -p build
@@ -536,18 +571,11 @@ install_fesvr_and_libgloss() {
       --with-boost=no \
       --with-boost-asio=no \
       --with-boost-regex=no
-    host_build_env make -j1
-    host_build_env make libriscv.a
-    host_build_env make install
-    host_build_env make libfesvr.a
+    host_build_env make -j"$build_jobs" install-hdrs install-config-hdrs \
+      libfesvr.a libriscv.a libfdt.a libsoftfloat.a libdisasm.a
     mkdir -p "$RISCV/lib"
-    cp -p libfesvr.a "$RISCV/lib/"
-    for lib in libriscv.a libfdt.a libsoftfloat.a libdisasm.a; do
-      if [ -f "$lib" ]; then
-        cp -p "$lib" "$RISCV/lib/"
-      fi
-    done
-    /usr/bin/rm -f "$RISCV"/lib/libriscv.so* "$RISCV"/lib/libsoftfloat.so* \
+    cp -p libfesvr.a libriscv.a libfdt.a libsoftfloat.a libdisasm.a "$RISCV/lib/"
+    /usr/bin/rm -f "$RISCV"/lib/libfesvr.so* "$RISCV"/lib/libriscv.so* "$RISCV"/lib/libsoftfloat.so* \
       "$RISCV"/lib/libdisasm.so* "$RISCV"/lib/libcustomext.so*
   )
 
@@ -556,7 +584,7 @@ install_fesvr_and_libgloss() {
     mkdir -p build
     cd build
     ../configure --prefix="$RISCV/riscv64-unknown-elf" --host=riscv64-unknown-elf
-    make -j1
+    make -j"$build_jobs"
     make install
   )
 
@@ -664,7 +692,9 @@ build_simulator() {
   build_dramsim2
   patch_verilator_fcoroutines_if_needed "$config" "$@"
 
-  make_with_sbt_retry host_build_env env CHIPYARD_DISABLE_OPTIONAL_MODULES=1 \
+  # Verilator is a Perl launcher. Use the interpreter from the same Conda prefix.
+  make_with_sbt_retry host_build_env env PATH="$ROOT/.conda-env/bin:/usr/bin:/bin:$PATH" \
+    CHIPYARD_DISABLE_OPTIONAL_MODULES=1 \
     make -C sims/verilator \
     CONFIG="$config" \
     VERILATOR="$VERILATOR_CMD" \
@@ -775,6 +805,7 @@ build_and_run_rocket64_mmul() {
 
 main() {
   require_clean_enough_checkout
+  prepare_chipyard_environment
   export RISCV="$root/.conda-env/riscv-tools"
   export PATH="$RISCV/bin:$root/.conda-env/bin:$PATH"
   export CHIPYARD_DISABLE_OPTIONAL_MODULES=1

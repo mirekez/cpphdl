@@ -41,6 +41,7 @@ class ChipyardPatchTest(unittest.TestCase):
                  'diff --git a/created b/created\nnew file mode 100644\n'
                  '--- /dev/null\n+++ b/created\n@@ -0,0 +1 @@\n+created\n')
         for name in ('chipyard_cpphdl.patch', 'chipyard_cpphdl_options.patch',
+                     'chipyard_cpphdl_firtool_zlib.patch', 'chipyard_cpphdl_graph_runtime.patch',
                      'firrtl_cpphdl.patch'):
             (product / name).write_text(patch)
         configure_product(product, checkout)
@@ -201,6 +202,21 @@ class ChipyardPatchTest(unittest.TestCase):
             self.assertEqual((repo / p).read_text(), fresh[p])
             subprocess.run(['bash', '-n', str(repo / p)], check=True)
         self.git(repo, 'apply', '--reverse', '--check', ROOT / 'chipyard_cpphdl_options.patch')
+        graph_runtime = ROOT / 'chipyard_cpphdl_graph_runtime.patch'
+        self.git(repo, 'apply', graph_runtime)
+        self.git(repo, 'apply', '--reverse', '--check', ROOT / 'chipyard_cpphdl_options.patch')
+        self.git(repo, 'apply', '--reverse', '--check', graph_runtime)
+
+    def test_firtool_zlib_patch_applies_once(self):
+        repo, _, _ = self.fixture()
+        self.git(repo, 'apply', '--include=tools/firtool-cpphdl/CMakeLists.txt',
+                 ROOT / 'chipyard_cpphdl.patch')
+        patch = ROOT / 'chipyard_cpphdl_firtool_zlib.patch'
+        self.git(repo, 'apply', patch)
+        self.git(repo, 'apply', '--reverse', '--check', patch)
+        result = subprocess.run(['git', '-C', str(repo), 'apply', '--check', str(patch)],
+                                text=True, capture_output=True, timeout=10)
+        self.assertNotEqual(result.returncode, 0)
 
 
 if __name__ == '__main__':
