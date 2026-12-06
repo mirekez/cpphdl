@@ -24,7 +24,7 @@ timing=${XIANGSHAN_TIMING_FILE:-"$log.seconds"}
 args=()
 case "$backend" in
   verilator)
-    args=(-i "$image" --no-diff --no-snapshot -s 1 -C "$cycles" --ram-size 128MB)
+    args=(--image "$image" --no-diff --no-snapshot -s 1 -C "$cycles" --ram-size 128MB)
     ;;
   *)
     export CPPHDL_MAX_CYCLES="$cycles"
@@ -33,7 +33,7 @@ case "$backend" in
 esac
 export NOOP_HOME="$xs_root"
 
-printf 'Running XiangShan %s with %s\n' "$backend" "$image"
+printf 'Running XiangShan %s with RAM preloaded from %s\n' "$backend" "$image"
 if ! LC_ALL=C /usr/bin/time -f '%e' -o "$timing" \
     timeout "$timeout" "$sim" "${args[@]}" </dev/null 2>&1 | tee "$log"; then
   die "XiangShan $backend simulation failed (see $log)"

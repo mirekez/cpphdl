@@ -54,8 +54,9 @@ simulators.
 The RV64 workload and every simulator backend compile with `-O2`. Verilator
 uses `-O2` for RTL translation and for the fast model code, slow model code,
 and runtime library. The simulator binaries are under `build/o2/` and link
-the C++ standard library and GCC runtime statically. The comparison relinks
-or rebuilds cached simulators that use the shared C++ runtime.
+the C++ standard library and GCC runtime statically. Verilator also links
+atomic support statically when it is needed. The comparison relinks or
+rebuilds cached simulators that use these shared compiler runtimes.
 
 ## Tools and artifacts
 
@@ -76,9 +77,27 @@ retains the trap status and PC in XiangShan's basic DiffTest configuration.
 Chisel writes FIRRTL before the selected firtool starts, so the JVM and the
 lowering pass can use the same memory in succession.
 Both backends use this configuration with reference comparison disabled.
-They boot the same image through the same flash trampoline and use 128 MiB of
-simulation RAM. The C++HDL runtime implements the simulator's flash, memory,
-UART, and trap interfaces.
+Both runners preload the same raw image into 128 MiB of simulated RAM before
+reset. They boot through the same flash trampoline. The C++HDL runtime
+implements the simulator's flash, memory, UART, and trap interfaces.
+
+The standard one- and four-thread native graph builds use branchless updates
+to mark downstream chunks dirty. The four-thread build combines repeated
+invalidations of the same consumer and groups related register and memory
+transactions by hierarchy to reuse their shared combinational logic. The
+caller evaluates graph logic alongside the three worker threads and runs
+the host callbacks after the graph commits.
+The binaries live in `build/o2/native-graph-branchless` and
+`build/o2/threads-4/native-graph-branchless-compact`, respectively. Both builds
+reuse the model partitions in `build/o2/native-graph/partitions`.
+
+Set `XIANGSHAN_NATIVE_CTRL_CHUNK_SIZE=128` when building or comparing to
+test finer dirty tracking in chunks dominated by the out-of-order backend's
+`ctrlBlock`. The setting requires delta memoization. Each size has a
+separate cached build. In the full matrix workload, 128-node chunks reduced
+retired host instructions at both thread counts and took slightly longer
+to run. Use `XIANGSHAN_NATIVE_CTRL_CHUNK_SIZE=0` to select the standard
+512-node chunks.
 
 - `XIANGSHAN_BUILD_JOBS`, `CPPHDL_BUILD_JOBS`, `CPPHDL_FIRTOOL_JOBS`, and
   `CPPHDL_GRAPH_JOBS` default to one. They control the local XiangShan Make

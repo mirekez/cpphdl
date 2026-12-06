@@ -24,6 +24,25 @@ cpphdl_tool=${CPPHDL_TOOL:-"$cpphdl_root/build/cpphdl"}
 
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
+native_ctrl_chunk_size=${XIANGSHAN_NATIVE_CTRL_CHUNK_SIZE:-0}
+if [[ ! $native_ctrl_chunk_size =~ ^(0|[1-9][0-9]{0,2})$ ]] || ((native_ctrl_chunk_size > 512)); then
+  die "XIANGSHAN_NATIVE_CTRL_CHUNK_SIZE must be between 0 and 512"
+fi
+native_graph_threads=${XIANGSHAN_THREADS:-${CPPHDL_OPTIMIZE_THREADS:-1}}
+native_graph_variant=
+if [[ ${XIANGSHAN_NATIVE_MEMOIZE_DELTAS:-1} == 1 && $native_ctrl_chunk_size == 0 ]]; then
+  case "$native_graph_threads" in
+    1) native_graph_variant=branchless ;;
+    4)
+      if [[ ${CPPHDL_BALANCE_LANES:-0} == 1 ]]; then
+        native_graph_variant=branchless-balanced
+      else
+        native_graph_variant=branchless-compact
+      fi
+      ;;
+  esac
+fi
+
 need() {
   local name
   for name in "$@"; do
@@ -40,7 +59,8 @@ has_static_cxx_runtime() {
   [[ -x "$1" ]] || return 1
   dynamic=$(LC_ALL=C readelf -d "$1" 2>/dev/null) || return 1
   [[ $dynamic != *'Shared library: [libstdc++.so.'* &&
-     $dynamic != *'Shared library: [libgcc_s.so.'* ]]
+     $dynamic != *'Shared library: [libgcc_s.so.'* &&
+     ( ${2:-} != verilator || $dynamic != *'Shared library: [libatomic.so.'* ) ]]
 }
 
 select_workload() {
@@ -61,7 +81,15 @@ select_workload() {
 }
 
 backend_directory() {
-  if [[ $1 == native-graph && $sim_threads != 1 ]]; then
+  if [[ $1 == native-graph && $native_ctrl_chunk_size != 0 ]]; then
+    printf '%s\n' "$optimized_root/native-graph-ctrl-$native_ctrl_chunk_size"
+  elif [[ $1 == native-graph && -n $native_graph_variant ]]; then
+    local native_root="$build_root/o2"
+    if [[ $native_graph_threads == 4 ]]; then
+      native_root+="/threads-4"
+    fi
+    printf '%s\n' "$native_root/native-graph-$native_graph_variant"
+  elif [[ $1 == native-graph && $sim_threads != 1 ]]; then
     printf '%s\n' "$optimized_root/native-graph-optimized"
   else
     printf '%s\n' "$optimized_root/$1"

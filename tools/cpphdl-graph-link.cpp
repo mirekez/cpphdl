@@ -16,21 +16,40 @@ int main(int argc, char** argv) {
         --positional;
     if (positional < 3 || positional > 6) {
         std::cerr << "usage: cpphdl-graph-link plan model.h [chunk-size [threads [split-chunks]]] "
-                     "[--memoize-deltas|--no-memoize-deltas] [--owned-memories]\n";
+                     "[--memoize-deltas|--no-memoize-deltas] [--owned-memories] "
+                     "[--scope-chunk-size=scope:size] [--branchless-chunk-deltas] "
+                     "[--compact-lanes] [--scope-tasks]\n";
         return 2;
     }
     try {
         bool memoizeDeltas = true;
         bool ownedMemories = false;
+        bool branchlessChunkDeltas = false;
+        bool compactLanes = false;
+        bool scopeTasks = false;
+        std::vector<ScopeAttribute> chunkSizes;
+        constexpr std::string_view scopeChunkOption = "--scope-chunk-size=";
         for (int i = positional; i < argc; ++i) {
             const std::string_view option = argv[i];
             if (option == "--memoize-deltas") memoizeDeltas = true;
             else if (option == "--no-memoize-deltas") memoizeDeltas = false;
             else if (option == "--owned-memories") ownedMemories = true;
-            else throw std::runtime_error("unknown option: " + std::string(option));
+            else if (option == "--branchless-chunk-deltas") branchlessChunkDeltas = true;
+            else if (option == "--compact-lanes") compactLanes = true;
+            else if (option == "--scope-tasks") scopeTasks = true;
+            else if (option.starts_with(scopeChunkOption)) {
+                const auto value = option.substr(scopeChunkOption.size());
+                const auto separator = value.rfind(':');
+                if (separator == std::string_view::npos || separator == 0 || separator == value.size() - 1)
+                    throw std::runtime_error("--scope-chunk-size requires scope:size");
+                chunkSizes.push_back({std::string(value.substr(0, separator)), "native.chunk_size",
+                                      std::string(value.substr(separator + 1))});
+            } else throw std::runtime_error("unknown option: " + std::string(option));
         }
         if (ownedMemories && !memoizeDeltas)
             throw std::runtime_error("--owned-memories requires delta memoization");
+        if (!chunkSizes.empty() && !memoizeDeltas)
+            throw std::runtime_error("--scope-chunk-size requires delta memoization");
         // The existing Chipyard build scripts propagate this optimizer setting
         // to the linker. A positional override also supports standalone tools.
         const char* threadArgument = positional >= 5 ? argv[4] : std::getenv("CPPHDL_OPTIMIZE_THREADS");
@@ -41,10 +60,14 @@ int main(int argc, char** argv) {
                 text.size() > 3 || (threads = std::stoul(text)) < 1 || threads > 256)
                 throw std::runtime_error("native graph threads must be between 1 and 256");
         }
+        if (branchlessChunkDeltas && !memoizeDeltas)
+            throw std::runtime_error("--branchless-chunk-deltas requires delta memoization");
         const char* balanceArgument = std::getenv("CPPHDL_BALANCE_LANES");
         if (balanceArgument && std::string(balanceArgument) != "0" && std::string(balanceArgument) != "1")
             throw std::runtime_error("CPPHDL_BALANCE_LANES must be 0 or 1");
         const bool balanceLanes = balanceArgument && std::string(balanceArgument) == "1";
+        if (compactLanes && balanceLanes)
+            throw std::runtime_error("--compact-lanes conflicts with CPPHDL_BALANCE_LANES=1");
         std::ifstream plan(argv[1]);
         if (!plan) throw std::runtime_error("cannot read graph link plan");
         Graph graph;
@@ -163,12 +186,17 @@ int main(int argc, char** argv) {
         if (!chunkSize) throw std::runtime_error("chunk size must be positive");
         if (ownedMemories)
             graph.attributes.push_back({"", "native.owned_memories", "1"});
+        if (branchlessChunkDeltas)
+            graph.attributes.push_back({"", "native.branchless_chunk_deltas", "1"});
+        if (scopeTasks)
+            graph.attributes.push_back({"", "native.scope_tasks", "1"});
+        graph.attributes.insert(graph.attributes.end(), chunkSizes.begin(), chunkSizes.end());
         // Reserve a caller lane for host work only when at least two lanes
         // remain for register cones. Keep the existing one/two-thread schedules.
         // Distributed sinks must finish before host callbacks: otherwise all
         // observable cones are pinned to one caller regardless of CPU count.
         graph.emitNative(argv[2], chunkSize, threads, memoizeDeltas, splitChunks,
-                         hosts != 0 && threads >= 3 && !balanceLanes, balanceLanes);
+                         hosts != 0 && threads >= 3 && !balanceLanes && !compactLanes, balanceLanes);
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "graph link: " << error.what() << '\n'; return 1;

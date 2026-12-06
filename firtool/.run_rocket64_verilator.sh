@@ -19,6 +19,7 @@ if [ ! -s "$ELF" ]; then
   echo "run $PRODUCT_ROOT/.build_rocket64_verilator.sh first" >&2
   exit 1
 fi
+ELF=$(realpath -- "$ELF")
 
 # shellcheck disable=SC1091
 source "$PRODUCT_ROOT/.build_chipyard.sh"
@@ -31,6 +32,12 @@ export -f run_host_simulator
 
 wall_timeout="${RV64_TIMEOUT:-600s}"
 max_cycles="${RV64_MAX_CYCLES:-100000000}"
+plusargs=("+max-cycles=$max_cycles")
+case ${RV64_PRELOAD:-0} in
+  0) ;;
+  1) plusargs+=("+loadmem=$ELF") ;;
+  *) echo 'error: RV64_PRELOAD must be 0 or 1' >&2; exit 2 ;;
+esac
 
 step "Run SystemVerilog/Verilator Rocket RV64 matrix test"
 printf 'Wall timeout: %s; simulation cycle limit: %s\n' \
@@ -44,7 +51,7 @@ fi
 "${timer[@]}" timeout "$wall_timeout" bash -c 'run_host_simulator "$@"' _ \
   "$SIM" \
   +permissive \
-  +max-cycles="$max_cycles" \
+  "${plusargs[@]}" \
   +permissive-off \
   "$ELF" \
   </dev/null 2>&1 | tee "$LOG"

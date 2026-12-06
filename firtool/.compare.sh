@@ -7,7 +7,7 @@ comparison_root="$script_dir/benchmarks/rocket64"
 build_root="$comparison_root/o2"
 workload_dir="$build_root/workload"
 elf="$workload_dir/rocket64-mmul.riscv"
-comparison_title='Rocket64 RV64 matrix workload'
+comparison_title='Rocket64 RV64 matrix workload (ELF preload)'
 comparison_signature='ROCKET RV64 MMUL TEST PASSED: signature=0xe49d58d75696cd28'
 
 comparison_setup() (
@@ -52,7 +52,7 @@ comparison_lock_builds() { :; }
 comparison_run() {
   local backend=$1 dir="$build_root/threads-$2/$1"
   if [[ $backend == verilator ]]; then
-    RV64_SIMULATOR="$dir/simulator-chipyard.harness-RocketConfig" RV64_TEST_LOG="$3" RV64_TIMING_FILE="$4" \
+    RV64_PRELOAD=1 RV64_SIMULATOR="$dir/simulator-chipyard.harness-RocketConfig" RV64_TEST_LOG="$3" RV64_TIMING_FILE="$4" \
       "$script_dir/.run_rocket64_verilator.sh" "$elf"
   else
     CPPHDL_CONFIG=RocketConfig CPPHDL_BUILD_DIR="$dir" CPPHDL_TEST_LOG="$3" CPPHDL_TIMING_FILE="$4" \

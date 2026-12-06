@@ -234,16 +234,23 @@ for mode in "${backends[@]}"; do
           fi
         fi
         printf '%s\n' "$CXX" > "$compiler_stamp"
-      elif ! has_static_cxx_runtime "$verilator_dir/emu"; then
+      elif ! has_static_cxx_runtime "$verilator_dir/emu" verilator; then
         # Make the outer and inner rules relink a previous emulator from its objects.
         for dependency in "$obj_dir/VSimTop.mk" "$obj_dir/VSimTop__ALL.a"; do
           if [[ -f "$dependency" ]]; then touch "$dependency"; fi
         done
       fi
+      # Resolve any atomic calls from the compiler's archive first. Drop the
+      # shared -latomic added by Verilator when no references remain.
+      atomic_archive=$("$CXX" -print-file-name=libatomic.a)
+      atomic_ldlibs=()
+      if [[ -f "$atomic_archive" ]]; then
+        atomic_ldlibs=('USER_LDLIBS=-Wl,-l:libatomic.a')
+      fi
       printf '\n==> Build the upstream XiangShan Verilator emulator with %s -O2\n' "$CXX"
       "${xs_make[@]}" emu EMU="$verilator_dir/emu" EMU_DIR="$verilator_dir/obj" EMU_THREADS="$sim_threads" \
         EMU_OPTIMIZE=-O2 OPT_FAST=-O2 OPT_SLOW=-O2 OPT_GLOBAL=-O2 CXX="$CXX" LINK="$CXX" \
-        'USER_LDFLAGS=-static-libstdc++ -static-libgcc' \
+        'USER_LDFLAGS=-static-libstdc++ -static-libgcc -Wl,--as-needed' "${atomic_ldlibs[@]}" \
         2>&1 | tee "$build_root/verilator-build.log"
       ;;
     *)
@@ -255,7 +262,7 @@ for mode in "${backends[@]}"; do
       "$test_root/.build_XiangShan_cpphdl-common.sh" "$mode" "$generated"
       ;;
   esac
-  has_static_cxx_runtime "$(simulator_path "$mode")" || die "$mode simulator lacks a static C++ runtime"
+  has_static_cxx_runtime "$(simulator_path "$mode")" "$mode" || die "$mode simulator lacks a static compiler runtime"
 done
 
 if ((run_tests)); then
