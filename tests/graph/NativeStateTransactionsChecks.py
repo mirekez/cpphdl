@@ -36,13 +36,24 @@ int main(int argc,char**argv) {
   outputs.insert(outputs.end(),s.begin(),s.end());
  }
  g.ports.push_back({"result",outputs,false});
+ Value payloads,packed;
+ for(unsigned i=0;i<8;++i) {
+  auto s=g.add("state",32,constant(0,32),{},{},"payload"+std::to_string(i));
+  auto next=g.binary("add",data,constant(i+1,32),32);
+  g.states.push_back({s,next,{1}});
+  payloads.insert(payloads.end(),s.begin(),s.end());
+  if(i<7) { auto nibble=slice(next,0,4);packed.insert(packed.end(),nibble.begin(),nibble.end()); }
+ }
+ g.ports.push_back({"payloads",payloads,false});
+ g.ports.push_back({"packed",g.binary("add",packed,constant(1,28),28),false});
  g.memories.push_back({"ram",32,1,{}});
  g.memoryWrites.push_back({0,bad,data,bad,-1,false});
  g.attributes.push_back({"","native.owned_memories","1"});
  g.attributes.push_back({"","native.guard_chunk_calls","1"});
  if(std::string(argv[2])=="scan")g.attributes.push_back({"","native.scan_roots","1"});
  if(std::string(argv[2])=="uncached")g.attributes.push_back({"","native.uncached_state_transactions","1"});
- g.emit(argv[1],7,6,false,true,true,false,true,1);
+ if(std::string(argv[2])=="branchless")g.attributes.push_back({"","native.branchless_chunk_deltas","1"});
+ g.emit(argv[1],7,6,false,true,true,true,true,16);
 }
 ''')
     (w/'run.cpp').write_text(r'''
@@ -52,6 +63,7 @@ int main(int argc,char**argv) {
 #include <cstdio>
 int main() {
  cpphdl_native::Model m;std::array<uint32_t,32> expected{};
+ std::array<uint32_t,8> expectedPayloads{};
  for(unsigned i=0;i<32;++i)expected[i]=i;
  unsigned previous=0;
  for(unsigned t=0;t<2048;++t) {
@@ -64,7 +76,7 @@ int main() {
     try{m.step();assert(false);}catch(const std::out_of_range&){}
     auto copy=m;m=copy;
    }
-   m.bad[0]=0;m.eval(false);assert(m.result==expected);
+   m.bad[0]=0;m.eval(false);assert(m.result==expected);assert(m.payloads==expectedPayloads);
   }
   auto old=expected;const unsigned edges=clocks&~previous;
   for(unsigned i=0;i<32;++i) {
@@ -73,8 +85,12 @@ int main() {
    if(i%3==0&&(edges&(1u<<(1-i%2))))expected[i]=m.data[0]+i+100;
    if(i%5==0&&enable&&(edges&1))expected[i]=old[i];
   }
-  previous=clocks;m.step();assert(m.result==expected);
-  m.eval(false);assert(m.result==expected);
+  for(unsigned i=0;i<expectedPayloads.size();++i)expectedPayloads[i]=m.data[0]+i+1;
+  uint32_t packed=0;
+  for(unsigned i=0;i<7;++i)packed|=(expectedPayloads[i]&15u)<<(i*4);
+  previous=clocks;m.step();assert(m.result==expected);assert(m.payloads==expectedPayloads);
+  m.eval(false);assert(m.result==expected);assert(m.payloads==expectedPayloads);
+  assert(m.packed[0]==((packed+1)&0xfffffffu));
   if(t%43==0){auto copy=m;m=copy;}
  }
  puts("PASS state transactions: independent edges, active keys, reset, priority, idle banks, failed copies");
@@ -82,11 +98,16 @@ int main() {
 ''')
     flags = [a.cxx, '-std=c++23', '-O1', '-pthread', '-I'+str(include)]
     subprocess.run([*flags, w/'emit.cpp', '-o', w/'emit'], check=True)
-    for variant in ('scan', 'uncached', 'cached'):
+    for variant in ('scan', 'uncached', 'cached', 'branchless'):
         d=w/variant;d.mkdir()
         subprocess.run([w/'emit',d/'model.h',variant],check=True)
         generated=(d/'model.h').read_text()
-        assert ('__cpphdl_cached_state_transactions = true' in generated)==(variant=='cached')
-        subprocess.run([*flags,'-I'+str(d),w/'run.cpp',*sorted(d.glob('model.part.*.cpp')),'-o',d/'run'],check=True)
+        assert ('__cpphdl_cached_state_transactions = true' in generated)==(variant in ('cached', 'branchless'))
+        parts = sorted(d.glob('model.part.*.cpp'))
+        if variant == 'branchless':
+            sources = ''.join(part.read_text() for part in parts)
+            assert 'ull & (0ull - uint64_t(__cpphdl_delta_' in sources
+            assert 'uint64_t __cpphdl_route_' in sources
+        subprocess.run([*flags,'-I'+str(d),w/'run.cpp',*parts,'-o',d/'run'],check=True)
         for dispatch in ('serial','parallel','auto'):
             subprocess.run([d/'run'],env=dict(os.environ,CPPHDL_NATIVE_DISPATCH=dispatch),check=True,timeout=60)

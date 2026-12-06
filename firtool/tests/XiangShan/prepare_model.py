@@ -80,7 +80,7 @@ def graph_hosts(graph, generated):
     lines.extend([
         '',
         'class GraphSimulation {',
-        '  cpphdl_native::Model model;',
+        '  cpphdl_native::Model model{};',
     ])
     for host in active:
         ident = f'h{host["index"]}'

@@ -74,8 +74,8 @@ Verilator artifacts are under `chipyard/sims/verilator/`.
 
 Run `./.compare.sh` to compare Rocket64 Verilator and C++HDL native graph
 at one and four simulation threads. It uses a prepared Chipyard checkout,
-builds missing configurations at `-O2`, and runs the same matrix ELF through
-the existing run scripts. Use `--runs 3` for medians or `--rebuild` to invoke
+builds missing configurations at `-O2`, and preloads the same matrix ELF into
+simulated RAM on both backends. Use `--runs 3` for medians or `--rebuild` to invoke
 the build scripts again. The summary and per-run logs are under
 `benchmarks/rocket64/compare.*`.
 
@@ -119,10 +119,10 @@ All **18 timed runs passed** with signature `0xe49d58d75696cd28`; graph runs eac
 completed in 695870 cycles. Plain C++ and optimized-comb backends also passed the
 matrix smoke test, but were not included in this timed comparison.
 
-To reproduce the Verilator preload setting, pass `+loadmem=<ELF>` inside
-`+permissive ... +permissive-off`; the benchmark also used `+verilator+seed+1`.
-The default `.run_rocket64_verilator.sh` does not add preload, so its startup time
-can be longer. The graph runner preloads automatically. Changing Verilator's
+For an individual Verilator run, set `RV64_PRELOAD=1` to use the comparison's
+ELF loading path. The Verilator run script defaults to TSI loading, and the
+graph runner always preloads. The October measurements also used
+`+verilator+seed+1`. Changing Verilator's
 `VERILATOR_THREADS` requires regenerating its model, not just rerunning make
 against cached artifacts.
 

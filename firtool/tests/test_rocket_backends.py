@@ -29,6 +29,36 @@ class Backends(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn('.build_rocket64_verilator.sh first', result.stderr)
 
+    def test_verilator_preload_uses_the_same_elf_as_the_program(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            script = base / '.run_rocket64_verilator.sh'
+            shutil.copy2(ROOT / script.name, script)
+            chipyard = base / 'chipyard'
+            chipyard.mkdir()
+            (base / '.build_chipyard.sh').write_text(
+                'ROOT=$CHIPYARD_ROOT\ncd "$ROOT"\n'
+                'require_clean_enough_checkout() { :; }\nsource_chipyard_env() { :; }\n'
+                'step() { :; }\nrun_host_simulator() { "$@"; }\n')
+            sim = base / 'sim'
+            sim.write_text('#!/usr/bin/env python3\nimport json,sys\n'
+                           'print(json.dumps(sys.argv[1:]))\n'
+                           'print("ROCKET RV64 MMUL TEST PASSED: fixture")\n')
+            sim.chmod(0o755)
+            elf = base / 'matrix workload.riscv'
+            elf.write_text('fixture')
+            env = {**os.environ, 'RV64_SIMULATOR': str(sim),
+                   'RV64_TEST_LOG': str(base / 'sim.log'), 'RV64_TIMING_FILE': ''}
+            for preload in ('0', '1'):
+                with self.subTest(preload=preload):
+                    result = subprocess.run([str(script), elf.name], cwd=base,
+                                            env={**env, 'RV64_PRELOAD': preload},
+                                            text=True, capture_output=True, timeout=10)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    args = json.loads((base / 'sim.log').read_text().splitlines()[0])
+                    self.assertEqual(args[-2:], ['+permissive-off', str(elf)])
+                    self.assertEqual(args[2:-2], [f'+loadmem={elf}'] if preload == '1' else [])
+
     def test_run_config_directory(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)

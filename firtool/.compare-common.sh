@@ -23,8 +23,12 @@ compare_backends() {
   [[ $runs =~ ^[1-9][0-9]*$ ]] || { echo 'error: run count must be a positive integer' >&2; return 2; }
   mkdir -p "$comparison_root"
   local lock
-  exec {lock}>"$comparison_root/compare.lock"
-  flock "$lock"
+  exec {lock}<>"$comparison_root/compare.lock"
+  if ! flock -n "$lock"; then
+    printf 'error: another benchmark holds %s\n' "$comparison_root/compare.lock" >&2
+    exec {lock}>&-
+    return 1
+  fi
   local results
   results=$(mktemp -d "$comparison_root/compare.XXXXXX")
   printf 'Logs and timings: %s\n' "$results"

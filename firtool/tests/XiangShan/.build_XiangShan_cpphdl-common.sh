@@ -29,7 +29,7 @@ case "$mode" in
     sources="$mode_root/partitions"
     partitions="$build_root/o2/native-graph/partitions"
     jobs=${CPPHDL_GRAPH_JOBS:-1}
-    threads=${XIANGSHAN_THREADS:-${CPPHDL_OPTIMIZE_THREADS:-1}}
+    threads=$native_graph_threads
     positive_integer CPPHDL_GRAPH_JOBS "$jobs"
     positive_integer CPPHDL_OPTIMIZE_THREADS "$threads"
     case "${XIANGSHAN_NATIVE_MEMOIZE_DELTAS:-1}" in
@@ -38,6 +38,18 @@ case "$mode" in
       1) graph_options=(--memoize-deltas --owned-memories) ;;
       *) die "XIANGSHAN_NATIVE_MEMOIZE_DELTAS must be 0 or 1" ;;
     esac
+    if [[ -n $native_graph_variant ]]; then
+      graph_options+=(--branchless-chunk-deltas)
+    fi
+    if [[ $native_graph_variant == branchless-compact ]]; then
+      graph_options+=(--compact-lanes --scope-tasks)
+    fi
+    if ((native_ctrl_chunk_size)); then
+      [[ ${XIANGSHAN_NATIVE_MEMOIZE_DELTAS:-1} == 1 ]] ||
+        die "XIANGSHAN_NATIVE_CTRL_CHUNK_SIZE requires delta memoization"
+      ctrl_scope=top.inst_l_soc.inst_core_with_l2.inst_core.inst_backend.inst_inner_ctrlBlock
+      graph_options+=("--scope-chunk-size=$ctrl_scope:$native_ctrl_chunk_size")
+    fi
     cxx=${CPPHDL_GRAPH_CXX:-${CXX:-c++}}
     printf '\n==> Lower XiangShan C++HDL modules to native graph partitions\n'
     (

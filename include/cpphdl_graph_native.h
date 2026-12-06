@@ -1,8 +1,10 @@
 #pragma once
 
 #include "cpphdl_graph.h"
+#include <charconv>
 #include <numeric>
 #include <filesystem>
+#include <string_view>
 
 namespace cpphdl::graph {
 // Equivalent word gathers can have very different host costs. Combine sparse
@@ -401,6 +403,19 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
         if (memoizeChunks && !chunkSize) throw std::runtime_error("native chunk memoization requires chunking");
         if (memoizeNextWords && !memoizeChunks) throw std::runtime_error("native next-word memoization requires chunk memoization");
         if (memoizeDeltas && !memoizeChunks) throw std::runtime_error("native delta memoization requires chunk memoization");
+        struct ScopedChunkSize { std::string scope; unsigned size; };
+        std::vector<ScopedChunkSize> scopedChunkSizes;
+        for (const auto& attribute : attributes) {
+            if (attribute.name != "native.chunk_size") continue;
+            if (!memoizeDeltas)
+                throw std::runtime_error("native.chunk_size requires delta memoization");
+            unsigned size = 0;
+            const auto end = attribute.value.data() + attribute.value.size();
+            const auto parsed = std::from_chars(attribute.value.data(), end, size);
+            if (attribute.scope.empty() || parsed.ec != std::errc{} || parsed.ptr != end || !size || size > chunkSize)
+                throw std::runtime_error("native.chunk_size requires a scope and a size between 1 and the default chunk size");
+            scopedChunkSizes.push_back({attribute.scope, size});
+        }
         auto option=[&](const char* name){return std::any_of(attributes.begin(),attributes.end(),[&](const ScopeAttribute& a){
             return a.scope.empty()&&a.name==name&&a.value=="1";
         });};
@@ -414,6 +429,9 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
         }
         if(requestedTasks!=threads&&hostOverlap)
             throw std::runtime_error("native.tasks does not support host-overlap continuations");
+        const bool branchlessChunkDeltas = option("native.branchless_chunk_deltas");
+        if (branchlessChunkDeltas && !memoizeDeltas)
+            throw std::runtime_error("native.branchless_chunk_deltas requires delta memoization");
         const bool scopeTasks=option("native.scope_tasks");
         if(requestedTasks>1&&!chunkSize)chunkSize=512;
         const bool parallelRoots=option("native.parallel_roots")&&threads>1;
@@ -605,15 +623,45 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
         std::vector<std::vector<size_t>> taskChunks(taskNodes.size());
         std::vector<bool> settleChunks;
         if (chunkSize) {
+            auto inScope = [&](size_t index, std::string_view scope) {
+                std::string_view nodeScope = nodes[index].scope;
+                return nodeScope.starts_with(scope) &&
+                       (nodeScope.size() == scope.size() ||
+                        nodeScope[scope.size()] == '.' || nodeScope[scope.size()] == '/');
+            };
             size_t chunk = 0;
             for (size_t task = 0; task < taskNodes.size(); ++task) {
-                for (size_t i = 0; i < taskNodes[task].size(); ++i) {
-                    if (i % chunkSize == 0) {
-                        taskChunks[task].push_back(chunk++);
-                        settleChunks.push_back(false);
+                const auto& scheduled = taskNodes[task];
+                for (size_t first = 0; first < scheduled.size();) {
+                    const auto last = first + std::min<size_t>(chunkSize, scheduled.size() - first);
+                    unsigned size = chunkSize;
+                    // Refine chunks dominated by a selected subtree. Preserve
+                    // dependency order and the boundaries of unrelated chunks.
+                    for (const auto& rule : scopedChunkSizes) {
+                        const auto count = std::count_if(scheduled.begin() + first, scheduled.begin() + last,
+                                                        [&](size_t index) { return inScope(index, rule.scope); });
+                        if (size_t(count) >= (last - first + 1) / 2)
+                            size = std::min(size, rule.size);
                     }
-                    chunkOf[taskNodes[task][i]] = chunk - 1;
-                    if (settleLive[taskNodes[task][i]]) settleChunks.back() = true;
+                    for (size_t begin = first; begin < last;) {
+                        const auto end = begin + std::min<size_t>(size, last - begin);
+                        // Validation runs after all chunks. Giving a range with
+                        // only validations a slot would shift emitted chunk IDs.
+                        if (std::all_of(scheduled.begin() + begin, scheduled.begin() + end,
+                                        [&](size_t index) { return nodes[index].validation(); })) {
+                            begin = end;
+                            continue;
+                        }
+                        taskChunks[task].push_back(chunk++);
+                        bool settles = false;
+                        for (; begin < end; ++begin) {
+                            const auto index = scheduled[begin];
+                            chunkOf[index] = chunk - 1;
+                            settles |= settleLive[index];
+                        }
+                        settleChunks.push_back(settles);
+                    }
+                    first = last;
                 }
             }
         }
@@ -889,7 +937,7 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
                 auto& work=chunkWork[chunkOf[index]];
                 work.first=task;++work.second;
             }
-        if (memoizeChunks) for (const auto& task:taskNodes) for (auto index:task)
+        if (memoizeChunks) for (const auto& task:taskNodes) for (auto index:task) if (chunkOf[index] >= 0)
             for (const auto* value:{&nodes[index].left,&nodes[index].right,&nodes[index].select})
                 for(auto bit:resolved(*value)) if(bit>1) {
                     auto producer=owner(bit);
@@ -1279,13 +1327,52 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
         // Root snapshots are updated by the caller before dispatch. Workers
         // propagate exact changed-bit masks forward inside their lane; pending
         // invalidations survive output-only phases which skip some chunks.
-        auto emitInvalidations = [&](size_t producer,const std::string& delta,int rootLane=-1) {
+        struct DeltaBatch {
+            std::vector<size_t> slots;
+            std::map<size_t, unsigned> routeCounts;
+        };
+        std::map<int64_t, DeltaBatch> deltaBatches;
+        if (branchlessChunkDeltas && threads > 1) {
+            constexpr unsigned minimumBatchSize = 4;
+            for (auto producer : order) {
+                if (chunkOf[producer] < 0) continue;
+                const auto consumers = chunkConsumers.find(producer);
+                if (consumers == chunkConsumers.end()) continue;
+                auto& batch = deltaBatches[chunkOf[producer]];
+                for (const auto& [chunk, bits] : consumers->second) {
+                    const auto slot = dirtySlot(chunk);
+                    auto [count, inserted] = batch.routeCounts.try_emplace(slot, 0);
+                    if (inserted) batch.slots.push_back(slot);
+                    ++count->second;
+                }
+            }
+            for (auto& [chunk, batch] : deltaBatches) {
+                std::erase_if(batch.slots, [&](size_t slot) { return batch.routeCounts.at(slot) < minimumBatchSize; });
+                std::erase_if(batch.routeCounts, [](const auto& entry) { return entry.second < minimumBatchSize; });
+            }
+        }
+        const DeltaBatch* deltaBatch = nullptr;
+        auto emitInvalidations = [&](size_t producer, const std::string& delta, int rootLane = -1,
+                                     bool branchless = false) {
             auto consumers=chunkConsumers.find(producer);
             if (consumers==chunkConsumers.end()) return;
             for (const auto& [chunk,bits]:consumers->second) {
                 if(rootLane>=0&&chunkLane.at(chunk)!=unsigned(rootLane))continue;
-                if(bits!=mask(nodes[producer].width))output << "if(" << delta << " & " << bits << "ull) ";
-                output << "__cpphdl_dirty[" << dirtySlot(chunk) << "].pending[0] = __cpphdl_dirty[" << dirtySlot(chunk) << "].pending[1] = true;\n";
+                const bool masked = bits != mask(nodes[producer].width);
+                const auto slot = dirtySlot(chunk);
+                const auto pending = "__cpphdl_dirty[" + std::to_string(slot) + "].pending";
+                if (branchless) {
+                    const auto changed = masked ? "(" + delta + " & " + std::to_string(bits) + "ull)" : delta;
+                    if (deltaBatch && deltaBatch->routeCounts.contains(slot)) {
+                        output << "__cpphdl_route_" << slot << " |= " << changed << ";\n";
+                    } else {
+                        output << pending << "[0] |= (" << changed << " != 0);\n"
+                               << pending << "[1] |= (" << changed << " != 0);\n";
+                    }
+                } else {
+                    if (masked) output << "if(" << delta << " & " << bits << "ull) ";
+                    output << pending << "[0] = " << pending << "[1] = true;\n";
+                }
             }
         };
         auto emitInvalidation = [&](size_t producer,const std::string& delta,int rootLane=-1) {
@@ -1489,18 +1576,28 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
             if(deltaTracked(index))output << "const uint64_t __cpphdl_before_" << index << " = " << valueName(index) << ";\n";
         };
         auto publishDelta = [&](size_t index) {
-            if(deltaTracked(index)) {
-                const auto delta="__cpphdl_delta_"+std::to_string(index);
-                output << "const uint64_t " << delta << " = __cpphdl_before_" << index << " ^ " << valueName(index) << ";\n";
-                if(auto payloads=statePayloads.find(index);payloads!=statePayloads.end()) {
-                    output << "if(" << delta << ") {\n";
-                    emitInvalidations(index,delta);
-                    for(auto [group,bits]:payloads->second)
-                        output << "__cpphdl_pending_" << stateGroups[group].lane << ".state_payload_dirty" << stateGroups[group].chunk
-                               << " |= " << bits << "ull;\n";
-                    output << "}\n";
-                }else emitInvalidation(index,delta);
+            if (!deltaTracked(index)) return;
+            const auto delta = "__cpphdl_delta_" + std::to_string(index);
+            output << "const uint64_t " << delta << " = __cpphdl_before_" << index << " ^ " << valueName(index) << ";\n";
+            const auto payloads = statePayloads.find(index);
+            if (!branchlessChunkDeltas) {
+                if (payloads == statePayloads.end()) {
+                    emitInvalidation(index, delta);
+                    return;
+                }
+                output << "if(" << delta << ") {\n";
             }
+            emitInvalidations(index, delta, -1, branchlessChunkDeltas);
+            if (payloads != statePayloads.end()) {
+                for (auto [group, bits] : payloads->second) {
+                    output << "__cpphdl_pending_" << stateGroups[group].lane << ".state_payload_dirty" << stateGroups[group].chunk
+                           << " |= ";
+                    if (branchlessChunkDeltas) output << '(' << bits << "ull & (0ull - uint64_t(" << delta << " != 0)))";
+                    else output << bits << "ull";
+                    output << ";\n";
+                }
+            }
+            if (!branchlessChunkDeltas) output << "}\n";
         };
         // Output settling does not need next-state logic. Make the two phases
         // compile-time distinct so the host compiler can remove that work,
@@ -1508,6 +1605,11 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
         unsigned chunks = 0;
         unsigned parts = 0;
         auto closeChunk = [&] {
+            // Only later chunks in the same lane consume these changes.
+            if (deltaBatch) for (auto slot : deltaBatch->slots)
+                for (unsigned phase = 0; phase < 2; ++phase)
+                    output << "__cpphdl_dirty[" << slot << "].pending[" << phase
+                           << "] |= (__cpphdl_route_" << slot << " != 0);\n";
             output << "}\n";
             if (splitChunks) {
                 const auto index = chunks - 1;
@@ -1698,6 +1800,10 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
                 output << "template<bool Commit> ";
                 output << "[[gnu::noinline]] void " << (splitChunks ? "Model::" : "")
                        << "__cpphdl_chunk_" << chunks << "() {\n";
+                const auto batch = deltaBatches.find(chunkOf[index]);
+                deltaBatch = batch == deltaBatches.end() ? nullptr : &batch->second;
+                if (deltaBatch) for (auto slot : deltaBatch->slots)
+                    output << "uint64_t __cpphdl_route_" << slot << " = 0;\n";
                 if(memoizeChunks) {
                     output << "constexpr bool __cpphdl_cache_phase = " << (workOnlyChunks.count(chunkOf[index]) ? "Commit" : "true") << ";\n"
                            << "auto& __cpphdl_cache_valid = __cpphdl_cache_phase ? __cpphdl_cache_valid_" << chunks

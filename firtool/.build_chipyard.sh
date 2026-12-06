@@ -56,6 +56,7 @@ find_cmake() {
     "$(command -v cmake 2>/dev/null || true)" \
     /usr/bin/cmake \
     /usr/local/bin/cmake \
+    "$cpphdl_root/.conda/bin/cmake" \
     "$HOME/miniforge3/bin/cmake" \
     "$HOME/miniconda3/bin/cmake" \
     "$HOME/anaconda3/bin/cmake"
@@ -70,7 +71,7 @@ find_cmake() {
 
 CMAKE_BIN="$(find_cmake || true)"
 if [ -z "$CMAKE_BIN" ]; then
-  echo "error: cmake not found. Set CMAKE=/path/to/cmake before running ./.build.sh" >&2
+  echo "error: cmake not found. Set CMAKE=/path/to/cmake or put cmake on PATH." >&2
   exit 1
 fi
 export CMAKE_BIN
