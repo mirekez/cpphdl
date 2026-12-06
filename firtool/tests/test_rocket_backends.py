@@ -35,9 +35,11 @@ class Backends(unittest.TestCase):
             shutil.copy2(ROOT / '.run_rocket64_cpphdl.sh', base / 'run.sh')
             elf = base / 'matrix.elf'
             elf.write_text('fixture')
-            (base / 'chipyard').mkdir()
-            (base / 'chipyard/build.sbt').write_text('fixture\n')
-            configure_product(base, base / 'chipyard')
+            checkout = base / 'chipyard'
+            checkout.mkdir()
+            subprocess.run(['git', '-C', str(checkout), 'init', '-q'], check=True)
+            (checkout / 'build.sbt').write_text('fixture\n')
+            configure_product(base, checkout)
             for backend, subdir, target in [
                 ('plain', 'plain', 'cpphdl-rocket64-sim'),
                 ('optimize-combs', '', 'cpphdl-rocket64-optimized-sim'),
@@ -72,6 +74,7 @@ class Backends(unittest.TestCase):
             (base / 'include/cpphdl.h').touch()
             checkout = base / 'existing chipyard'
             (checkout / 'scripts').mkdir(parents=True)
+            subprocess.run(['git', '-C', str(checkout), 'init', '-q'], check=True)
             (product / 'chipyard').symlink_to(checkout)
             patch = product / '.chipyard_cpphdl_patch.sh'
             patch.write_text('#!/bin/sh\nexit 0\n')
