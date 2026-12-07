@@ -107,6 +107,21 @@ struct NativeParallelPlan {
 
 inline NativeParallelPlan nativeParallelPlan(Graph& graph, const std::vector<size_t>& order, unsigned lanes,
                                              bool hostOverlap = false, bool balanceLanes = false, bool scopeTasks = false) {
+    std::vector<std::string_view> coldScopes;
+    for (const auto& attribute : graph.attributes) {
+        if (attribute.name == "native.cold_scope" && attribute.value == "1" && !attribute.scope.empty())
+            coldScopes.push_back(attribute.scope);
+    }
+    auto isCold = [&](const Node& node) {
+        const std::string_view scope = node.scope.empty() ? node.name : node.scope;
+        return std::any_of(coldScopes.begin(), coldScopes.end(), [&](std::string_view cold) {
+            return scope.starts_with(cold) && (scope.size() == cold.size() ||
+                scope[cold.size()] == '.' || scope[cold.size()] == '/');
+        });
+    };
+    // Weight rarely active logic less heavily when placing complete cones.
+    // Still emit and evaluate every dependency in the assigned lane.
+    const uint64_t warmWeight = coldScopes.empty() ? 1 : 16;
     const size_t count = graph.nodes.size();
     std::vector<size_t> values;
     std::vector<std::vector<size_t>> dependencies(count);
@@ -128,13 +143,14 @@ inline NativeParallelPlan nativeParallelPlan(Graph& graph, const std::vector<siz
                 if (graph.nodes[producer].op != "input" && graph.nodes[producer].op != "state") deps.insert(producer);
             }
         }
+        if (!isCold(node)) weight[index] *= warmWeight;
         dependencies[index].assign(deps.begin(), deps.end()); total += weight[index];
     }
     if (values.empty()) return {};
     // Each sink owns its entire pure combinational fan-in, ending at current
     // state, input ports and memory contents. Duplicated operations have private
     // node IDs/storage, so lanes never communicate intermediate values.
-    struct Root { std::vector<Value*> fields; uint64_t cost = 0; unsigned lane = 0; uint64_t sinkCost = 0; };
+    struct Root { std::vector<Value*> fields; uint64_t cost = 0; unsigned lane = 0; uint64_t sinkCost = 0; bool cold = false; };
     std::vector<Root> roots;
     std::vector<size_t> stateRoots, accessRoots, writeRoots;
     std::vector<std::vector<size_t>> portRoots(graph.ports.size());
@@ -165,8 +181,13 @@ inline NativeParallelPlan nativeParallelPlan(Graph& graph, const std::vector<siz
         auto [it, fresh] = groupRoot.emplace(leader(i), roots.size());
         if (fresh) roots.push_back({});
         stateRoots.push_back(it->second);
-        auto& state = graph.states[i]; auto& fields = roots[it->second].fields;
-        fields.insert(fields.end(), {&state.next, &state.trigger, &state.reset, &state.resetValue});
+        auto& state = graph.states[i];
+        auto& root = roots[it->second];
+        root.cold = !coldScopes.empty() && (fresh || root.cold) && !state.bits.empty() &&
+            std::all_of(state.bits.begin(), state.bits.end(), [&](Bit bit) {
+                return isCold(graph.nodes[Graph::owner(bit)]);
+            });
+        root.fields.insert(root.fields.end(), {&state.next, &state.trigger, &state.reset, &state.resetValue});
     }
     for (auto& access : graph.memoryAccesses) {
         accessRoots.push_back(roots.size()); roots.push_back({{&access.address, &access.enabled}});
@@ -223,7 +244,12 @@ inline NativeParallelPlan nativeParallelPlan(Graph& graph, const std::vector<siz
                 if(it->second.second==256)it->second={dest,0};
                 dest=it->second.first;++it->second.second;
             }
-            if (dest==grouped.size()) grouped.push_back({});
+            if (dest==grouped.size()) {
+                grouped.push_back({});
+                grouped.back().cold = roots[i].cold;
+            } else {
+                grouped[dest].cold &= roots[i].cold;
+            }
             auto& fields=grouped[dest].fields;
             fields.insert(fields.end(),roots[i].fields.begin(),roots[i].fields.end());
             remap[i]=dest;
@@ -258,6 +284,7 @@ inline NativeParallelPlan nativeParallelPlan(Graph& graph, const std::vector<siz
         // Constant/direct-state sinks still do work and must not all land on 0.
         root.sinkCost = 1;
         for (auto* field : root.fields) root.sinkCost += (field->size() + 63) / 64;
+        if (!root.cold) root.sinkCost *= warmWeight;
         root.cost = root.sinkCost;
         bool nonempty = false;
         visitCone(root, [&](size_t node) { nonempty = true; root.cost += weight[node]; });

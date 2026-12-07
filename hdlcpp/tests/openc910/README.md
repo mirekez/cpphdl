@@ -26,8 +26,9 @@ work directory. Set `HDLCPP` to select a prebuilt converter.
 On Linux, the benchmark uses Git, Bash 5, CMake 3.28 or newer, GNU make, GNU awk,
 coreutils, util-linux
 (`flock`, `taskset`, `setsid`), Verilator 5, and an RV64-capable GNU toolchain
-with GCC, G++ and objcopy. Use Clang matching the Clang libraries linked into
-`cpphdl` so it can load the native frontend's precompiled headers.
+with GCC, G++ and objcopy. Use a host Clang with static C++, GCC, and atomic
+runtime libraries. Match the Clang libraries linked into `cpphdl` so it can
+load the native frontend's precompiled headers.
 
 Run the benchmark from this directory.
 
@@ -46,8 +47,11 @@ validation trace with `.run_openc910_verilator.sh` first and run
 `.build_openc910_hdlcpp.sh` before building the C++HDL models.
 
 Native graph builds use delta memoization to skip chunks whose dependencies
-stay unchanged. Use `OPENC910_MEMOIZE_DELTAS=0 ./.compare.sh` for uncached
-baseline timings. To rebuild and measure only the one-thread native model
+stay unchanged. The four-thread model tracks RAM writes and invalidates cached
+reads when RAM contents change. Its partitioner gives hart 1 a lower weight
+because the benchmark holds it in reset.
+Use `OPENC910_MEMOIZE_DELTAS=0 ./.compare.sh` for uncached baseline timings.
+To rebuild and measure only the one-thread native model
 using an existing validated Verilator reference, run
 `./.build_openc910_cpphdl-native-graph.sh` followed by
 `./.run_openc910_cpphdl-native-graph.sh`.

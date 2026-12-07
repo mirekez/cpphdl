@@ -3305,8 +3305,6 @@ static std::string postProcessCppLineImpl(std::string line)
         }
     };
     balanceReplicationAssignments();
-    replaceAll(line, "; }()))," , "; }()),");
-    replaceAll(line, "; }()))}", "; }())}");
     auto removeSimpleOneBitMasks = [&]() {
         const std::string castPrefix = "((uint64_t)(";
         const std::string maskSuffix = ") & ((1ull << 1) - 1ull))";
@@ -3935,8 +3933,6 @@ static std::string postProcessCppLineImpl(std::string line)
 	            replaceAll(line, " )", ")");
 	            balanceCompletedLogicStatement();
 	            balanceReplicationAssignments();
-	            replaceAll(line, "; }()))," , "; }()),");
-	            replaceAll(line, "; }()))}", "; }())}");
 	            line = repairNumericCastSplitMemberAccess(std::move(line));
 	            line = repairSplitSvBitsCall(std::move(line));
 	            return line;
@@ -3948,8 +3944,6 @@ static std::string postProcessCppLineImpl(std::string line)
 	line = lhs + rhs;
 	balanceCompletedLogicStatement();
 	balanceReplicationAssignments();
-	replaceAll(line, "; }()))," , "; }()),");
-	replaceAll(line, "; }()))}", "; }())}");
 	line = repairNumericCastSplitMemberAccess(std::move(line));
 	line = repairSplitSvBitsCall(std::move(line));
 	return line;

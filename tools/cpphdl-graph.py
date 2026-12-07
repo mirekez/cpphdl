@@ -37,6 +37,8 @@ def main(arguments=None):
                         help='native evaluation lanes, including the caller (1..256; default: 1)')
     parser.add_argument('--top', help='root variable in ordinary C++HDL C++ (no hdlcpp graph mode)')
     parser.add_argument('--frontend-flag', action='append', default=[], help='C++ parsing flag; use --frontend-flag=-I/path')
+    parser.add_argument('--link-flag', action='append', default=[],
+                        help='linker driver flag for the graph compiler and runner (e.g. --link-flag=-static-libstdc++)')
     parser.add_argument('source', type=Path)
     add_clock_arguments(parser)
     args = parser.parse_args(arguments)
@@ -105,8 +107,8 @@ def main(arguments=None):
         run([compiler, '-std=c++23', '-O1', '-I' + str(include),
              '-DCPPHDL_NATIVE_THREADS=' + str(args.optimize_threads),
              *(['-DCPPHDL_NATIVE_DEFAULT_MEMOIZATION'] if args.memoize_deltas else []), str(graph_source),
-             '-o', str(output / 'lower')] if not args.chunk_size else
-            [compiler, '-std=c++23', '-O1', '-I' + str(include), str(emitter),
+             *args.link_flag, '-o', str(output / 'lower')] if not args.chunk_size else
+            [compiler, '-std=c++23', '-O1', '-I' + str(include), str(emitter), *args.link_flag,
              '-o', str(output / 'lower')], 'build-graph-compiler')
         run([str(output / 'lower'), str(output / 'model.h')] if not args.chunk_size else
             [str(output / 'lower'), str(graph_source), str(output / 'model.h'),
@@ -117,7 +119,7 @@ def main(arguments=None):
             run([compiler, '-std=c++23', '-O2', '-I' + str(output), '-I' + str(include),
                  *(['-pthread'] if args.optimize_threads > 1 else []),
                  '-include', str(output / 'model.h'), *flags, str(runner), *map(str, parts),
-                 '-o', str(output / 'run')], 'build-runner')
+                 *args.link_flag, '-o', str(output / 'run')], 'build-runner')
         if manifest['inputs'] != {str(path): digest(path) for path in inputs}:
             raise RuntimeError('inputs changed during build')
         manifest['status'] = 'complete'

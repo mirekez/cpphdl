@@ -24,8 +24,32 @@ static_assert(!cpphdl::detail::native_packed_element<Overlay>::value);
 static_assert(!cpphdl::detail::native_packed_element<Custom>::value);
 static_assert(OuterFirst::__hdlcpp_layout_compatible<OuterSecond>());
 
+static void checkPackedSliceConcat()
+{
+    using Word = cpphdl::logic<65>;
+    cpphdl::array<3, Word, true> line{};
+    Word word = 0x1357;
+    Word high = 0x9abc;
+    packed_slice_concat<> model;
+    model.line_i_in = _ASSIGN_REG(line);
+    model.word_i_in = _ASSIGN_REG(word);
+    model._assign();
+
+    line[0] = Word(0x2468);
+    line[1] = Word(0x5678);
+    word.set(64, true);
+    high.set(64, true);
+    line[2] = high;
+    ++_system_clock;
+    const auto& result = model.line_o_out();
+    assert(result[0] == Word(0x5678));
+    assert(result[1] == high);
+    assert(result[2] == word);
+}
+
 int main()
 {
+    checkPackedSliceConcat();
     using Row = cpphdl::array<3, First, true>;
     using Matrix = cpphdl::array<2, Row, true>;
 #if __cplusplus >= 202002L
