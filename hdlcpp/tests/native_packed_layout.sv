@@ -7,3 +7,14 @@ package native_packed_layout;
     typedef union packed { logic [67:0] raw; First entry; } Overlay;
     typedef struct packed { int unsigned word; byte unsigned lane; logic flag; } Words;
 endpackage
+
+module packed_slice_concat #(
+    parameter int W = 65,
+    parameter int N = 3
+) (
+    input logic [W-1:0] word_i,
+    input logic [N-1:0][W-1:0] line_i,
+    output logic [N-1:0][W-1:0] line_o
+);
+    always_comb line_o = {word_i, line_i[N-1:1]};
+endmodule

@@ -45,11 +45,14 @@ subprocess.run([*flags,w/'default-emit.cpp','-o',w/'default-emit'],check=True)
 subprocess.run([w/'default-emit',default_dir/'model.h'],check=True)
 subprocess.run([*flags,'-I'+str(default_dir),w/'default-run.cpp','-o',w/'default-run'],check=True)
 subprocess.run([w/'default-run'],check=True)
-variants=[('flat6',6,0,6),('scoped6',6,1,6),('scoped24',24,1,6),('flat24',24,0,6),('scoped1',24,1,1)]
+variants=[('flat6',6,0,6),('scoped6',6,1,6),('cold6',6,1,6),('scoped24',24,1,6),('flat24',24,0,6),('scoped1',24,1,1)]
 if a.tsan:variants=[('scoped24',24,1,6)]
 for name,tasks,scopes,workers in variants:
  d=w/name;d.mkdir(exist_ok=True)
- subprocess.run([w/'emit',d/'model.h',str(tasks),str(scopes),str(workers)],check=True)
+ options=['cold-scope'] if name=='cold6' else []
+ subprocess.run([w/'emit',d/'model.h',str(tasks),str(scopes),str(workers),*options],check=True)
+ if name=='cold6':
+  assert (d/'model.h').read_bytes() != (w/'scoped6'/'model.h').read_bytes()
  instrumentation=['-fsanitize=thread','-g'] if a.tsan else []
  subprocess.run([*flags,*instrumentation,'-I'+str(d),w/'run.cpp','-o',d/'run'],check=True)
  if not a.build_only:

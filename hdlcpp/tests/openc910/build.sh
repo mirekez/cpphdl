@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+HOST_RUNTIME_FLAGS=(-static-libstdc++ -static-libgcc)
+HOST_ATOMIC_FLAG=-Wl,-l:libatomic.a
+
 die() { echo "OpenC910: $*" >&2; exit 1; }
 
 tool() {
@@ -133,7 +136,8 @@ prepare() {
     # The original smart_run harness holds hart 1 in reset: one active core.
     # Preserve that RTL configuration in both toolchains.
     mkdir -p "$ROOT/elf" "$ROOT/rtl" "$ROOT/tools"
-    "$CXX" -std=c++17 -O2 "$SCRIPT_DIR/available_space.cpp" -o "$ROOT/tools/available-space"
+    "$CXX" -std=c++17 -O2 "$SCRIPT_DIR/available_space.cpp" \
+        "${HOST_RUNTIME_FLAGS[@]}" -o "$ROOT/tools/available-space"
     local flags=(-O2 -march=rv64imac_zicsr_zifencei -mabi=lp64 -mcmodel=medany -msmall-data-limit=0
         -ffreestanding -fno-builtin -fno-pie -fno-stack-protector)
     "${CROSS}g++" "${flags[@]}" -fno-exceptions -fno-rtti -DMATRIX_SIZE=32 -DMATRIX_REPEATS=1 -c "$SCRIPT_DIR/../cva6/matrix_multiply_large.cpp" -o "$ROOT/elf/matrix.o"
@@ -171,8 +175,14 @@ prepare() {
         }
         /reg \[31:0\] retire_inst_in_period;/ {sub(/;/, " = 0;")}
         /reg \[31:0\] cycle_count;/ {sub(/;/, " = 1;")}
-        {print}' "$SOURCE/smart_run/logical/tb/tb_verilator.v" > "$ROOT/rtl/top.v"
+        {print}' "$SOURCE/smart_run/logical/tb/tb_verilator.v" > "$ROOT/rtl/top.v.tmp"
+    if cmp -s "$ROOT/rtl/top.v.tmp" "$ROOT/rtl/top.v"; then
+        rm -- "$ROOT/rtl/top.v.tmp"
+    else
+        mv -- "$ROOT/rtl/top.v.tmp" "$ROOT/rtl/top.v"
+    fi
     touch "$ROOT/prepared"
+    printf 'Prepared OpenC910 workload and testbench in %s\n' "$ROOT"
 }
 
 verilator_build() {
@@ -195,7 +205,11 @@ verilator_build() {
         "$ROOT/rtl/top.v" "$SCRIPT_DIR/run_verilator.cpp" --Mdir "$output" --output-split 10000 --output-split-cfuncs 100 \
         -CFLAGS "-std=c++17 -DOPENC910_THREADS=$threads"
     [[ -s "$output/Vtop_classes.mk" && -s "$output/Vtop__verFiles.dat" ]] || die 'Verilator generation is incomplete'
-    make -C "$output" -f "$SOURCE/smart_run/logical/tb/Makefile_obj" -j"$JOBS" "CXX=$compiler" Vtop
+    # Keep compiled objects for retries and relink with the selected host runtimes.
+    rm -f -- "$output/Vtop"
+    make -C "$output" -f "$SOURCE/smart_run/logical/tb/Makefile_obj" -j"$JOBS" \
+        "CXX=$compiler" "LINK=$compiler" "USER_LDFLAGS=${HOST_RUNTIME_FLAGS[*]} -Wl,--as-needed" \
+        "USER_LDLIBS=$HOST_ATOMIC_FLAG" Vtop
     grep -Eq "::threads\(\) const \\{ return ${threads}; \\}" "$output/Vtop.cpp" || die 'wrong Verilator thread count'
     # Keep generated units until validation succeeds so a harness fix can reuse
     # the unchanged objects. Successful runs remove these temporary files.
@@ -304,14 +318,21 @@ native_build() {
     mkdir -p "$output"
     [[ ! -e "$output/graph" ]] || rm -r -- "$output/graph"
     mkdir -p "$output/graph"
-    # Use the exact emitter and flags used by cpphdl --native-graph. Only the
-    # serialized frontend result is shared; each backend gets its own schedule.
-    local memoization=()
+    # Both native builds use the standard graph emitter. They share the
+    # serialized frontend graph and generate separate worker schedules.
+    local split_chunks=64 emitter_flags=()
     if [[ ${OPENC910_MEMOIZE_DELTAS:-1} == 0 ]]; then
-        memoization+=(--no-memoize-deltas)
+        emitter_flags+=(--no-memoize-deltas)
+    elif (( threads > 1 )); then
+        # The reference SoC holds hart 1 in reset for the entire benchmark.
+        emitter_flags+=(--owned-memories
+            --cold-scope=elaboration_root.dut.x_cpu_sub_system_axi.x_rv_integration_platform.x_cpu_top.x_ct_top_1)
+        split_chunks=128
     fi
-    "$CXX" -std=c++23 -O1 -I"$REPO/include" "$REPO/tools/cpphdl-graph-emit.cpp" -o "$output/graph/lower"
-    "$output/graph/lower" "$ROOT/native-frontend/model.graph" "$output/graph/model.h" 512 "$threads" "$output/graph/memories.tsv" 64 "${memoization[@]}"
+    "$CXX" -std=c++23 -O1 -I"$REPO/include" "$REPO/tools/cpphdl-graph-emit.cpp" \
+        "${HOST_RUNTIME_FLAGS[@]}" -o "$output/graph/lower"
+    "$output/graph/lower" "$ROOT/native-frontend/model.graph" "$output/graph/model.h" \
+        512 "$threads" "$output/graph/memories.tsv" "$split_chunks" "${emitter_flags[@]}"
     rm -- "$output/graph/lower"
     local lanes
     lanes=$(sed -n 's/.*__cpphdl_thread_count = \([0-9]*\);.*/\1/p' "$output/graph/model.h")
@@ -339,7 +360,7 @@ native_build() {
     for part in "${sources[@]}"; do
         objects+=("$output/${part##*/}.o")
     done
-    "$CXX" "${objects[@]}" -pthread -latomic -o "$output/run"
+    "$CXX" "${objects[@]}" "${HOST_RUNTIME_FLAGS[@]}" -pthread "$HOST_ATOMIC_FLAG" -o "$output/run"
     rm -- "${objects[@]}"
 }
 
@@ -367,7 +388,7 @@ cpp_build() {
         objects+=("$output/part-$index.o")
         ((index+=1))
     done
-    "$CXX" "${objects[@]}" -pthread -latomic -o "$output/run"
+    "$CXX" "${objects[@]}" "${HOST_RUNTIME_FLAGS[@]}" -pthread "$HOST_ATOMIC_FLAG" -o "$output/run"
     rm -- "${objects[@]}"
 }
 
@@ -481,7 +502,8 @@ main() {
     local action=${1:-help}; shift || true
     if [[ "$action" == help || " $* " == *' --help '* ]]; then
         echo 'Pinned one-core OpenC910, unchanged CVA6 32x32 integer matmul source.'
-        echo 'Run .build_openc910.sh first. Artifacts default to ./build (override OPENC910_WORK_ROOT).'
+        echo 'Use .build_openc910.sh to prepare the workload and testbench, then .compare.sh to compare the simulators.'
+        echo 'Artifacts default to ./build (override OPENC910_WORK_ROOT).'
         return
     fi
     initialize

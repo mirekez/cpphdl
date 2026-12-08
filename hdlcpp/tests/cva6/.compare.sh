@@ -46,10 +46,8 @@ compare() {
     build_model hdlcpp
     build_measurement hdlcpp
     printf 'Shared SV-to-C++ conversion: %s s (%s).\n' "$BUILD_SECONDS" "$BUILD_STATE" | tee "$ROOT/conversion-time.txt"
-    local -a modes=(verilator verilator-4threads cpphdl-native-graph cpphdl-native-graph-4threads)
-    if ((all)); then
-        modes+=(cpphdl-optimize-combs cpphdl)
-    fi
+    local -a modes
+    mapfile -t modes < <(simulator_backends "$all")
     printf 'backend\tcompilation_seconds\tbuild\texecution_seconds\tcycles\tcommits\tvalidation\tspeedup_vs_verilator\n' > "$ROOT/comparison.tsv"
     local mode seconds cycles commits speedup reference_seconds
     for mode in "${modes[@]}"; do

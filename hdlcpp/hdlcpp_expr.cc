@@ -2039,7 +2039,23 @@
                 return "";
             }
             auto last = n.selectors.back();
-            return last ? widthForSelect(*last) : std::string();
+            if (!last) return "";
+            auto count = widthForSelect(*last);
+            if (count.empty()) return "";
+            auto type = resolveSelectType(pathType(tok(n.identifier)));
+            for (size_t index = 0; index + 1 < n.selectors.size(); ++index) {
+                auto args = selectArrayArgs(type);
+                if (args.size() < 2) return count;
+                if (n.selectors[index]->selector->kind == SyntaxKind::BitSelect) {
+                    type = resolveSelectType(args.front());
+                }
+            }
+            auto args = selectArrayArgs(type);
+            if (args.size() < 2) return count;
+            auto elementType = resolveSelectType(args.front());
+            auto elementWidth = foldWidth(resolvedTypeWidth(elementType));
+            if (elementWidth.empty()) elementWidth = "cpphdl::type_width<" + elementType + ">()";
+            return foldWidth("(" + elementWidth + ") * (" + count + ")");
         }
         if (e->kind == SyntaxKind::ScopedName) {
             auto& scoped = e->as<ScopedNameSyntax>();

@@ -6,21 +6,21 @@ Run from this directory on Linux:
 ./.build_all.sh
 ```
 
-`./.build_all.sh` runs `./.build_cva6.sh` and then `./.compare.sh`. The build
-fetches the pinned CVA6 revision and its simulation submodules into `./cva6/`
-and builds the bare-metal RV32 program and upstream Verilator testbench.
-The comparison converts the same RTL with HDLCPP and runs Verilator and the
-C++HDL native graph with one and four simulation threads. The benchmark uses
-`cv32a6_imac_sv32` and one 32×32 integer matrix multiply (32,768 MACs).
+`./.build_all.sh` fetches the pinned CVA6 checkout, builds the bare-metal RV32
+workload, converts the RTL with HDLCPP, and builds the one- and four-thread
+Verilator and C++HDL native graph simulators. Run `./.compare.sh` to execute
+the benchmark and compare the results. The benchmark uses `cv32a6_imac_sv32`
+and one 32×32 integer matrix multiply (32,768 MACs).
 
 ## Prerequisites
 
 - Built `cpphdl` and `hdlcpp` from this repository. A Release build speeds
   up SystemVerilog conversion. [Project build instructions](../../../README.md#enable-hdlcpp-build)
-- Clang with C++23 support, an RV32-capable bare-metal RISC-V GCC/G++ toolchain,
-  Bash 5, Python 3, GNU make, GNU awk, GNU coreutils, Git, patch, gzip and util-linux
-  (`flock`, `setsid` and `taskset`). Building the bundled FESVR also needs
-  a host C compiler, binutils and the device-tree compiler (`dtc`).
+- Clang with C++23 support and static host C++, GCC, and atomic runtime libraries,
+  an RV32-capable bare-metal RISC-V GCC/G++ toolchain, Bash 5, Python 3,
+  GNU make, GNU awk, GNU coreutils, Git, patch, gzip and util-linux (`flock`,
+  `setsid` and `taskset`). Building the bundled FESVR also needs a host C
+  compiler, binutils and the device-tree compiler (`dtc`).
 
 The scripts look for Verilator **5.050**. If it is unavailable, they fetch and
 build that release in the work root using Autoconf, GCC/G++, Flex, Bison and
@@ -47,7 +47,8 @@ upstream Makefile.
 
 A cross-compiler prefix can be a name on `PATH` or an absolute path such as
 `/opt/riscv/bin/riscv64-unknown-elf-`. The compiler must support
-`-march=rv32imac_zicsr_zifencei -mabi=ilp32`.
+`-march=rv32imac_zicsr_zifencei -mabi=ilp32`. The workload links statically
+using its own startup and runtime objects.
 
 ## Build and run separately
 
@@ -63,12 +64,10 @@ baseline. The native graph build generates the shared HDLCPP conversion on
 demand. `./.build_cva6_hdlcpp.sh` can also build that conversion separately.
 Use the same overrides for each command.
 
-`./.compare.sh --all` adds C++HDL with `--optimize-combs` and default C++HDL.
-The standalone `.build_cva6_*.sh` and `.run_cva6_*.sh` entry points are also
-available. `./.build_all.sh` forwards comparison flags.
-`./.compare.sh --rebuild` regenerates the conversion and starts with empty
-simulator object caches. Compiler jobs are serial. The four-thread mode
-selection applies to simulation.
+Both `./.build_all.sh` and `./.compare.sh` accept `--all` to add C++HDL with
+`--optimize-combs` and default C++HDL. `--rebuild` regenerates the conversion
+and starts with empty simulator object caches. Compiler jobs are serial.
+The four-thread mode selection applies to simulation.
 
 ## Reading the results
 

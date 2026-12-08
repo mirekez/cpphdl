@@ -8,6 +8,8 @@ CVA6_URL=https://github.com/openhwfoundation/cva6.git
 VERILATOR_VERSION=5.050
 VERILATOR_REVISION=848d926ebd4addacacd294dc84e35d9d4ae8078c
 MAX_CYCLES=2000000
+# Use the host compiler's runtimes even when the system libraries are older.
+HOST_RUNTIME_FLAGS=(-static-libstdc++ -static-libgcc)
 
 find_tool() {
     local override=$1 candidate
@@ -217,6 +219,7 @@ fingerprint() {
         if [[ "$mode" == hdlcpp ]]; then
             sha256sum "$HDLCPP" "$SCRIPT_DIR/convert.sh" "$SCRIPT_DIR/conversion.in" "$SCRIPT_DIR"/run_cpphdl_testharness*
         else
+            printf '%s\n' "${HOST_RUNTIME_FLAGS[@]}"
             sha256sum "$CXX" "$FESVR/lib/libfesvr.a"
             find "$FESVR/include" -type f -print0 | sort -z | xargs -0r sha256sum
             if [[ "$mode" == verilator* ]]; then
@@ -266,7 +269,8 @@ prepare_elf() {
     "$cxx" "${flags[@]}" "${includes[@]}" -fno-exceptions -fno-rtti -DMATRIX_SIZE=32 -DMATRIX_REPEATS=1 -c "$SCRIPT_DIR/matrix_multiply_large.cpp" -o "$ROOT/elf/matrix.o"
     "$cc" "${flags[@]}" "${includes[@]}" -c "$SCRIPT_DIR/matrix_runtime.c" -o "$ROOT/elf/runtime.o"
     "$cc" "${flags[@]}" "${includes[@]}" -c "$common/crt.S" -o "$ROOT/elf/crt.o"
-    "$cxx" "${flags[@]}" -T "$linker" "$ROOT/elf/matrix.o" "$ROOT/elf/runtime.o" "$ROOT/elf/crt.o" -lgcc -o "$ELF.tmp"
+    # The RV32IMAC workload and its startup code link without a compiler runtime.
+    "$cxx" "${flags[@]}" -T "$linker" "$ROOT/elf/matrix.o" "$ROOT/elf/runtime.o" "$ROOT/elf/crt.o" -o "$ELF.tmp"
     mv -- "$ELF.tmp" "$ELF"
     { echo "$signature"; sha256sum "$ELF"; } > "$ROOT/stamps/elf"
     rm -- "$ROOT/elf/matrix.o" "$ROOT/elf/runtime.o" "$ROOT/elf/crt.o"
@@ -276,6 +280,12 @@ prepare() {
     checkout_source
     prepare_elf
     build_model verilator
+}
+
+simulator_backends() {
+    local all=$1
+    printf '%s\n' verilator verilator-4threads cpphdl-native-graph cpphdl-native-graph-4threads
+    if ((all)); then printf '%s\n' cpphdl-optimize-combs cpphdl; fi
 }
 
 verilator_model() {
@@ -292,7 +302,8 @@ EOF
     stage "build-$mode" make -C "$SOURCE" -f Makefile -f "$output/host.mk" verilate \
         "verilator=$VERILATOR" "VL_INC_DIR=$runtime/include" "SPIKE_INSTALL_DIR=$FESVR" \
         "ver-library=$output" target=cv32a6_imac_sv32 "verilator_threads=$threads" NUM_JOBS=1 \
-        "CXX=$CXX" "LINK=$CXX" TRACE_FAST= TRACE_COMPACT= PROFILE= DEBUG= SPIKE_TANDEM= spike-tandem=
+        "CXX=$CXX" "LINK=$CXX" "USER_LDFLAGS=${HOST_RUNTIME_FLAGS[*]}" \
+        TRACE_FAST= TRACE_COMPACT= PROFILE= DEBUG= SPIKE_TANDEM= spike-tandem=
     grep -Eq "::threads\(\) const \\{ return ${threads}; \\}" "$output/Variane_testharness.cpp" ||
         die 'unexpected Verilator model thread count'
 }
@@ -300,12 +311,17 @@ EOF
 native_graph() {
     local output=$1 threads=$2
     cp "$SCRIPT_DIR/native_graph_top.cpp" "$output/"
-    "$CPPHDL" --native-graph --top elaboration_root --chunk-size=512 --split-chunks=64 --optimize-threads="$threads" --cxx "$CXX" --frontend-flag=-DSYNTHESIS --frontend-flag=-I"$ROOT/ordinary" --frontend-flag=-I"$FESVR/include" --output "$output/graph" "$output/native_graph_top.cpp"
+    "$CPPHDL" --native-graph --top elaboration_root --chunk-size=512 --split-chunks=64 \
+        --optimize-threads="$threads" --cxx "$CXX" "${HOST_RUNTIME_FLAGS[@]/#/--link-flag=}" \
+        --frontend-flag=-DSYNTHESIS --frontend-flag=-I"$ROOT/ordinary" --frontend-flag=-I"$FESVR/include" \
+        --output "$output/graph" "$output/native_graph_top.cpp"
     local lanes
     lanes=$(sed -n 's/.*__cpphdl_thread_count = \([0-9]*\);.*/\1/p' "$output/graph/model.h")
     [[ ${lanes:-1} == "$threads" ]] || die 'native graph emitted the wrong thread count'
     gawk -F '\t' '$4 ~ /\.dut\.i_sram\.i_tc_sram_wrapper\[0\]\.i_tc_sram\.sram$/ { if ($2!=64 || $3!=33554432) exit 1; print "#define CVA6_GRAPH_SRAM memory" $1; count++ } END { if(count!=1) exit 1 }' "$output/graph/memories.tsv" > "$output/native_memory.h"
-    "$CXX" -std=c++23 -O2 -g0 -I"$output/graph" -I"$output" -I"$ROOT/ordinary" -I"$REPO/include" -I"$FESVR/include" "$ROOT/ordinary/run_cpphdl_testharness.cpp" "$SCRIPT_DIR/run_native_graph_model.cpp" "$output/graph/"model.part.*.cpp "$FESVR/lib/libfesvr.a" -pthread -latomic -o "$output/run"
+    "$CXX" -std=c++23 -O2 -g0 -I"$output/graph" -I"$output" -I"$ROOT/ordinary" -I"$REPO/include" -I"$FESVR/include" \
+        "$ROOT/ordinary/run_cpphdl_testharness.cpp" "$SCRIPT_DIR/run_native_graph_model.cpp" "$output/graph/"model.part.*.cpp \
+        "$FESVR/lib/libfesvr.a" "${HOST_RUNTIME_FLAGS[@]}" -pthread -Wl,-l:libatomic.a -o "$output/run"
 }
 
 build_model() {
@@ -487,7 +503,7 @@ cpp_model() {
         sed -n 's/^using \(cpphdl_opt_t[0-9]*\) = .*/std::puts(typeid(\1).name());/p' cpphdl_optimized_externs.h
         echo '}'
     } > canonical.cpp
-    "$CXX" "${flags[@]}" -O0 canonical.cpp -o canonical
+    "$CXX" "${flags[@]}" -O0 canonical.cpp "${HOST_RUNTIME_FLAGS[@]}" -o canonical
     ./canonical > canonical.types
     sed -n 's/^using \(cpphdl_opt_t[0-9]*\) = .*/\1/p' cpphdl_optimized_externs.h > canonical.aliases
     paste canonical.aliases canonical.types > canonical.tsv
@@ -535,8 +551,9 @@ cpp_model() {
         if ((${#batch[@]})); then compile_group "$optimization" "unit-$index" "${batch[@]}"; batch=(); ((index+=1)); fi
     done
     printf '%s\n' "${objects[@]}" > objects.list
-    "$CXX" -std=c++17 -O2 "$SCRIPT_DIR/link_objects.cpp" -o "$WORK/link-objects"
-    "$WORK/link-objects" "$WORK/objects.list" "$CXX" "${flags[@]}" "$FESVR/lib/libfesvr.a" -pthread -latomic -Wl,-s -o "$output/run"
+    "$CXX" -std=c++17 -O2 "$SCRIPT_DIR/link_objects.cpp" "${HOST_RUNTIME_FLAGS[@]}" -o "$WORK/link-objects"
+    "$WORK/link-objects" "$WORK/objects.list" "$CXX" "${flags[@]}" "$FESVR/lib/libfesvr.a" \
+        "${HOST_RUNTIME_FLAGS[@]}" -pthread -Wl,-l:libatomic.a -Wl,-s -o "$output/run"
 }
 
 buffer_output() {
@@ -697,7 +714,7 @@ main() {
     local action=${1:-help}; shift || true
     if [[ " $* " == *' --help '* || "$action" == help ]]; then
         echo 'Fixed CVA6 cv32a6_imac_sv32, 32x32 matmul, one repeat.'
-        echo 'Run .compare.sh for Verilator versus native graph, or start with .build_cva6.sh for separate steps.'
+        echo 'Use .build_all.sh to compile the simulators and .compare.sh to run the comparison.'
         echo 'Overrides: CVA6_SRC, CVA6_WORK_ROOT, RISCV, CVA6_CROSS_COMPILE, SPIKE_INSTALL_DIR.'
         echo 'Tools: HDLCPP, CPPHDL, CPPHDL_CXX, VERILATOR. Optional affinity: CVA6_CPU, CVA6_CPUS4.'
         return

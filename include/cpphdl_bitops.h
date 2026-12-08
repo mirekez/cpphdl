@@ -141,7 +141,16 @@ public:
         return result;
     }
 
-    BASE operator<<(size_t shift) const
+#if __SIZEOF_SIZE_T__ < 8
+    template<class Shift, std::enable_if_t<!std::is_integral_v<Shift> &&
+        std::is_convertible_v<Shift, uint64_t>, int> = 0>
+    BASE operator<<(const Shift& shift) const
+    {
+        return operator<<(static_cast<uint64_t>(shift));
+    }
+#endif
+
+    BASE operator<<(uint64_t shift) const
     {
         BASE result{};
 
@@ -207,13 +216,22 @@ public:
         return result;
     }
 
-    template<typename T, typename std::enable_if_t<std::is_integral_v<T> && !std::is_same_v<std::remove_cv_t<T>, size_t>, int> = 0>
+    template<typename T, typename std::enable_if_t<std::is_integral_v<T> && !std::is_same_v<std::remove_cv_t<T>, uint64_t>, int> = 0>
     BASE operator<<(T shift) const
     {
-        return operator<<(static_cast<size_t>(shift));
+        return operator<<(static_cast<uint64_t>(shift));
     }
 
-    BASE operator>>(size_t shift) const
+#if __SIZEOF_SIZE_T__ < 8
+    template<class Shift, std::enable_if_t<!std::is_integral_v<Shift> &&
+        std::is_convertible_v<Shift, uint64_t>, int> = 0>
+    BASE operator>>(const Shift& shift) const
+    {
+        return operator>>(static_cast<uint64_t>(shift));
+    }
+#endif
+
+    BASE operator>>(uint64_t shift) const
     {
         BASE result{};
 
@@ -277,10 +295,10 @@ public:
         return result;
     }
 
-    template<typename T, typename std::enable_if_t<std::is_integral_v<T> && !std::is_same_v<std::remove_cv_t<T>, size_t>, int> = 0>
+    template<typename T, typename std::enable_if_t<std::is_integral_v<T> && !std::is_same_v<std::remove_cv_t<T>, uint64_t>, int> = 0>
     BASE operator>>(T shift) const
     {
-        return operator>>(static_cast<size_t>(shift));
+        return operator>>(static_cast<uint64_t>(shift));
     }
 
     template<typename T>
