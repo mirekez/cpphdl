@@ -24,12 +24,15 @@ def main():
     toolchain = TestToolchain(args.cxx, args.verilator, work)
 
     def run(command, label):
-        result = subprocess.run(toolchain.command(command), cwd=work, text=True, env=toolchain.env,
-                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=180)
-        (work / (label + '.log')).write_text(result.stdout)
+        log = work / (label + '.log')
+        print(f'Port binding: {label} ({log})', flush=True)
+        with log.open('w') as output:
+            result = subprocess.run(toolchain.command(command), cwd=work, env=toolchain.env,
+                                    stdout=output, stderr=subprocess.STDOUT, timeout=180)
+        stdout = log.read_text()
         if result.returncode:
-            raise RuntimeError(f'{label}: {result.stdout[-8000:]}\nArtifacts: {work}')
-        return result.stdout
+            raise RuntimeError(f'{label}: {stdout[-8000:]}\nArtifacts: {work}')
+        return stdout
 
     source = fixture / 'PortBinding.cc'
     runner = fixture / 'PortBindingRun.cc'

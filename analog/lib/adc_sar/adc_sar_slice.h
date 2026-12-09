@@ -10,13 +10,13 @@ namespace analog::adc_sar {
 // This settles DAC/preamp common-mode while the input can recharge the hold
 // capacitor; retaining the previous result here causes history-dependent codes.
 // Every numeric process/layout choice is a C++20 structural template argument.
-// Defaults reproduce the optimized SG13G2 profile-2 SCHEMATIC slice, excluding
+// Defaults use the generic qualification layout and profile-2 device sizes, excluding
 // the PHY's input amplifier, PGA, reference generator and digital normalizer.
 template<unsigned Bits = 8,
          device_parameters Devices = ihp130_profile2,
          passive_parameters Passives = ihp130_passives,
          corner_parameters Corner = nominal_corner,
-         layout_parameters Layout = schematic_layout,
+         layout_parameters Layout = qualification_layout,
          requirements Limits = requirements{},
          noise_parameters Noise = noise_parameters{}>
 class adc_sar_slice : public primitive<Devices,Passives,Corner> {

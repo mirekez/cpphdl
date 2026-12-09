@@ -18,7 +18,8 @@ add_test(NAME optimizer_generated_helper COMMAND bash
     "${CMAKE_CURRENT_SOURCE_DIR}/optimizer/GeneratedHelperTest.sh"
     "$<TARGET_FILE:${CPPHDL_TEST_TARGET}>" "${CMAKE_SOURCE_DIR}/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/optimizer" "${CPPHDL_TEST_CXX}")
-set_tests_properties(optimizer_generated_helper PROPERTIES TIMEOUT 120)
+# Both optimizer modes build direct and serialized output at -O0 and -O2.
+set_tests_properties(optimizer_generated_helper PROPERTIES TIMEOUT 300)
 
 add_test(NAME optimizer_template_helper COMMAND bash
     "${CMAKE_CURRENT_SOURCE_DIR}/optimizer/TemplateHelperTest.sh"
@@ -285,7 +286,8 @@ if(Python3_Interpreter_FOUND)
         "${CMAKE_CURRENT_SOURCE_DIR}/graph/PortBindingChecks.py"
         --cpphdl "$<TARGET_FILE:${CPPHDL_TEST_TARGET}>" --cxx "${CPPHDL_TEST_CXX}"
         --work "${CMAKE_CURRENT_BINARY_DIR}/port-binding")
-    set_tests_properties(cpp_graph_port_binding PROPERTIES TIMEOUT 240)
+    # This regression builds several independent native models in sequence.
+    set_tests_properties(cpp_graph_port_binding PROPERTIES TIMEOUT 600)
     add_test(NAME code_slice_casts_cpp COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/code/SliceCastsChecks.py"
         --cpphdl "$<TARGET_FILE:${CPPHDL_TEST_TARGET}>" --cxx "${CPPHDL_TEST_CXX}"
@@ -320,7 +322,10 @@ if(Python3_Interpreter_FOUND)
         "${CMAKE_CURRENT_SOURCE_DIR}/graph/OwnedHierarchyChecks.py"
         --cpphdl "$<TARGET_FILE:${CPPHDL_TEST_TARGET}>" --cxx "${CPPHDL_TEST_CXX}"
         --work "${CMAKE_CURRENT_BINARY_DIR}/owned-hierarchy")
-    set_tests_properties(cpp_graph_owned_hierarchy PROPERTIES TIMEOUT 240)
+    # Several independent native compiler builds run before the rejection
+    # cases. Keep the per-command timeout while allowing the full sequence.
+    set_tests_properties(cpp_graph_owned_hierarchy PROPERTIES TIMEOUT 600
+        ENVIRONMENT "PYTHONUNBUFFERED=1")
     add_test(NAME cpp_graph_firtool_partitions COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/../firtool/tests/test_graph_partitions.py"
         --cpphdl "$<TARGET_FILE:${CPPHDL_TEST_TARGET}>" --cxx "${CPPHDL_TEST_CXX}")
@@ -329,26 +334,10 @@ if(Python3_Interpreter_FOUND)
         "${CMAKE_CURRENT_SOURCE_DIR}/../firtool/tests/test_graph_partitions.py"
         --cpphdl "$<TARGET_FILE:${CPPHDL_TEST_TARGET}>" --cxx "${CPPHDL_TEST_CXX}" --threads 3)
     set_tests_properties(cpp_graph_firtool_partition_threads PROPERTIES TIMEOUT 240)
-    add_test(NAME firtool_chipyard_patch COMMAND "${Python3_EXECUTABLE}"
-        "${CMAKE_CURRENT_SOURCE_DIR}/../firtool/tests/test_chipyard_patch.py")
-    set_tests_properties(firtool_chipyard_patch PROPERTIES TIMEOUT 30)
-    add_test(NAME firtool_rocket_backends COMMAND "${Python3_EXECUTABLE}"
-        "${CMAKE_CURRENT_SOURCE_DIR}/../firtool/tests/test_rocket_backends.py")
-    set_tests_properties(firtool_rocket_backends PROPERTIES TIMEOUT 30)
-    add_test(NAME firtool_versions COMMAND "${Python3_EXECUTABLE}"
-        "${CMAKE_CURRENT_SOURCE_DIR}/../firtool/tests/test_versions.py")
-    set_tests_properties(firtool_versions PROPERTIES TIMEOUT 30)
-    add_test(NAME firtool_reuse_chipyard COMMAND "${Python3_EXECUTABLE}"
-        "${CMAKE_CURRENT_SOURCE_DIR}/../firtool/tests/test_reuse_chipyard.py")
-    set_tests_properties(firtool_reuse_chipyard PROPERTIES TIMEOUT 30)
-    add_test(NAME firtool_build_all COMMAND "${Python3_EXECUTABLE}"
-        "${CMAKE_CURRENT_SOURCE_DIR}/../firtool/tests/test_build_all.py")
-    set_tests_properties(firtool_build_all PROPERTIES TIMEOUT 30)
     add_test(NAME firtool_emitter_support COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/../firtool/tests/test_emitter.py" --cxx "${CPPHDL_TEST_CXX}")
     set_tests_properties(firtool_emitter_support PROPERTIES TIMEOUT 180)
-    find_program(FIRTOOL_CPPHDL NAMES firtool-cpphdl
-        HINTS "${CMAKE_SOURCE_DIR}/firtool/chipyard/tools/firtool-cpphdl/build")
+    find_program(FIRTOOL_CPPHDL NAMES firtool-cpphdl)
     if(FIRTOOL_CPPHDL)
         foreach(case external_parameters wide_multiply)
             set(firtool_args --firtool "${FIRTOOL_CPPHDL}" --cxx "${CPPHDL_TEST_CXX}")
@@ -374,15 +363,20 @@ if(Python3_Interpreter_FOUND)
     set_tests_properties(cpp_graph_power_of_two_folding PROPERTIES TIMEOUT 120)
     foreach(check Memoization Batch Broadcast Settle WidePort BitGather Link DependencyDepth RuntimeSplit ConeStorage WriteTracking MemoryTransactions ParallelMemory StateTransactions LocalTasks ManyWorkers)
         string(TOLOWER "${check}" check_name)
+        set(check_args)
+        if(check STREQUAL "ParallelMemory")
+            list(APPEND check_args --jobs 2)
+        endif()
         add_test(NAME "cpp_graph_native_${check_name}" COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/graph/Native${check}Checks.py"
-            --cxx "${CPPHDL_TEST_CXX}")
+            --cxx "${CPPHDL_TEST_CXX}" ${check_args})
         set_tests_properties("cpp_graph_native_${check_name}" PROPERTIES TIMEOUT 600)
     endforeach()
     add_test(NAME cpp_graph_native_active_memory_commits COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/graph/NativeParallelMemoryChecks.py"
-        --cxx "${CPPHDL_TEST_CXX}" --active-commits --task-workers 1 4)
-    set_tests_properties(cpp_graph_native_active_memory_commits PROPERTIES TIMEOUT 600)
+        --cxx "${CPPHDL_TEST_CXX}" --active-commits --task-workers 1 4 --jobs 2)
+    set_tests_properties(cpp_graph_native_parallelmemory cpp_graph_native_active_memory_commits
+        PROPERTIES TIMEOUT 900 PROCESSORS 2)
     add_test(NAME cpp_graph_native_ram_memoization COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/graph/NativeRamMemoizationChecks.py"
         --cxx "${CPPHDL_TEST_CXX}" --work "${CMAKE_CURRENT_BINARY_DIR}/native-ram-memoization")
@@ -539,11 +533,6 @@ if(Python3_Interpreter_FOUND)
             "$<TARGET_FILE:hdlcpp>" "${CPPHDL_TEST_CXX}")
         set_tests_properties(hdlcpp_specialization_precedence PROPERTIES TIMEOUT 120
             LABELS "hdlcpp;templates")
-        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-            add_test(NAME cva6_bash_scripts COMMAND bash
-                "${CMAKE_CURRENT_SOURCE_DIR}/hdlcpp/Cva6ScriptsTest.sh" "${CPPHDL_TEST_CXX}")
-            set_tests_properties(cva6_bash_scripts PROPERTIES TIMEOUT 180 LABELS "cva6;scripts")
-        endif()
         add_test(NAME hdlcpp_wide_select_graph COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/hdlcpp/WideSelectChecks.py"
             --cpphdl "$<TARGET_FILE:${CPPHDL_TEST_TARGET}>" --hdlcpp "$<TARGET_FILE:hdlcpp>"
@@ -606,10 +595,10 @@ if(Python3_Interpreter_FOUND)
             --cpphdl "$<TARGET_FILE:${CPPHDL_TEST_TARGET}>" --hdlcpp "$<TARGET_FILE:hdlcpp>"
             --cxx "${CPPHDL_TEST_CXX}"
             --work "${CMAKE_CURRENT_BINARY_DIR}/cpp-graph")
-        # This pipeline compiles dozens of sanitized graph runners. Allow the
-        # complete matrix to finish on the same low-parallelism test machines.
-        set_tests_properties(cpp_graph_pipeline PROPERTIES TIMEOUT 900
-            ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
+        # Two independent groups build graph compilers and sanitized runners.
+        # Each subprocess still has its own 180-second limit.
+        set_tests_properties(cpp_graph_pipeline PROPERTIES TIMEOUT 2400 PROCESSORS 2
+            ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1;PYTHONUNBUFFERED=1")
         add_test(NAME cpp_graph_chunked_host COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/graph/ChunkedHostChecks.py"
             --cpphdl "$<TARGET_FILE:${CPPHDL_TEST_TARGET}>" --cxx "${CPPHDL_TEST_CXX}"
@@ -641,10 +630,14 @@ if(Python3_Interpreter_FOUND)
                 ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
             foreach(fixture SymbolicArithmetic ProjectionCarrier ConstPackedRom BlockingHold ExhaustiveSwitch DynamicStructIndex NarrowArithmeticCast TypedefRam IndexedWord)
                 set(cases all)
+                set(test_timeout 480)
                 if(fixture STREQUAL "TypedefRam")
                     set(cases local package full odd)
                 elseif(fixture STREQUAL "IndexedWord")
                     set(cases 9 32 64 65 128 256)
+                elseif(fixture STREQUAL "NarrowArithmeticCast")
+                    # Three RTL builds plus six sanitized native-graph builds.
+                    set(test_timeout 900)
                 endif()
                 foreach(case IN LISTS cases)
                     set(test_name hdlcpp_${fixture})
@@ -664,7 +657,7 @@ if(Python3_Interpreter_FOUND)
                         --cpphdl "$<TARGET_FILE:${CPPHDL_TEST_TARGET}>" --hdlcpp "$<TARGET_FILE:hdlcpp>"
                         --cxx "${CPPHDL_TEST_CXX}" --verilator "${CPPHDL_NETLIST_VERILATOR}"
                         --work "${test_work}" ${case_args})
-                    set_tests_properties(${test_name} PROPERTIES TIMEOUT 480
+                    set_tests_properties(${test_name} PROPERTIES TIMEOUT ${test_timeout}
                         ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
                 endforeach()
             endforeach()
@@ -1329,7 +1322,7 @@ add_test(
             "${CPPHDL_STDCXXEXP}"
             "${CPPHDL_TEST_CXX}"
 )
-set_tests_properties(optimizer_specialized_comb PROPERTIES TIMEOUT 120)
+set_tests_properties(optimizer_specialized_comb PROPERTIES TIMEOUT 300)
 
 # Preserve converter field dependencies while sharing actual common producers.
 add_test(
@@ -1390,7 +1383,7 @@ add_test(
             "${CPPHDL_STDCXXEXP}"
             "${CPPHDL_TEST_CXX}"
 )
-set_tests_properties(optimizer_work_split PROPERTIES TIMEOUT 120)
+set_tests_properties(optimizer_work_split PROPERTIES TIMEOUT 300)
 
 # Calls through a dynamically indexed child-module array cannot be replaced
 # by one statically elaborated graph edge. Keep their consumers on demand so

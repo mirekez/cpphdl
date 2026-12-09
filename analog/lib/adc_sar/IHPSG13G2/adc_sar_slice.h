@@ -58,5 +58,6 @@ inline constexpr passive_parameters passives = [] {
     p.hold=6e-12;
     return p;
 }();
-using adc_sar_slice = analog::adc_sar::adc_sar_slice<8,devices,passives>;
+using adc_sar_slice = analog::adc_sar::adc_sar_slice<8,devices,passives,
+    analog::adc_sar::nominal_corner,analog::adc_sar::schematic_layout>;
 }

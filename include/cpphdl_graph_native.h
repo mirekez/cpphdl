@@ -105,6 +105,11 @@ struct NativeParallelPlan {
     std::vector<std::vector<unsigned>> portWords;
 };
 
+inline bool nativeScopeContains(std::string_view scope, std::string_view nodeScope) {
+    return nodeScope.compare(0, scope.size(), scope) == 0 &&
+           (nodeScope.size() == scope.size() || nodeScope[scope.size()] == '.' || nodeScope[scope.size()] == '/');
+}
+
 inline NativeParallelPlan nativeParallelPlan(Graph& graph, const std::vector<size_t>& order, unsigned lanes,
                                              bool hostOverlap = false, bool balanceLanes = false, bool scopeTasks = false) {
     std::vector<std::string_view> coldScopes;
@@ -115,8 +120,7 @@ inline NativeParallelPlan nativeParallelPlan(Graph& graph, const std::vector<siz
     auto isCold = [&](const Node& node) {
         const std::string_view scope = node.scope.empty() ? node.name : node.scope;
         return std::any_of(coldScopes.begin(), coldScopes.end(), [&](std::string_view cold) {
-            return scope.starts_with(cold) && (scope.size() == cold.size() ||
-                scope[cold.size()] == '.' || scope[cold.size()] == '/');
+            return nativeScopeContains(cold, scope);
         });
     };
     // Weight rarely active logic less heavily when placing complete cones.
@@ -651,10 +655,7 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
         std::vector<bool> settleChunks;
         if (chunkSize) {
             auto inScope = [&](size_t index, std::string_view scope) {
-                std::string_view nodeScope = nodes[index].scope;
-                return nodeScope.starts_with(scope) &&
-                       (nodeScope.size() == scope.size() ||
-                        nodeScope[scope.size()] == '.' || nodeScope[scope.size()] == '/');
+                return nativeScopeContains(scope, nodes[index].scope);
             };
             size_t chunk = 0;
             for (size_t task = 0; task < taskNodes.size(); ++task) {
@@ -1373,9 +1374,15 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
                     ++count->second;
                 }
             }
-            for (auto& [chunk, batch] : deltaBatches) {
-                std::erase_if(batch.slots, [&](size_t slot) { return batch.routeCounts.at(slot) < minimumBatchSize; });
-                std::erase_if(batch.routeCounts, [](const auto& entry) { return entry.second < minimumBatchSize; });
+            for (auto& entry : deltaBatches) {
+                auto& batch = entry.second;
+                const auto firstRemoved = std::remove_if(batch.slots.begin(), batch.slots.end(), [&](size_t slot) {
+                    const auto route = batch.routeCounts.find(slot);
+                    if (route->second >= minimumBatchSize) return false;
+                    batch.routeCounts.erase(route);
+                    return true;
+                });
+                batch.slots.erase(firstRemoved, batch.slots.end());
             }
         }
         const DeltaBatch* deltaBatch = nullptr;
@@ -1390,7 +1397,7 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
                 const auto pending = "__cpphdl_dirty[" + std::to_string(slot) + "].pending";
                 if (branchless) {
                     const auto changed = masked ? "(" + delta + " & " + std::to_string(bits) + "ull)" : delta;
-                    if (deltaBatch && deltaBatch->routeCounts.contains(slot)) {
+                    if (deltaBatch && deltaBatch->routeCounts.count(slot)) {
                         output << "__cpphdl_route_" << slot << " |= " << changed << ";\n";
                     } else {
                         output << pending << "[0] |= (" << changed << " != 0);\n"

@@ -20,9 +20,9 @@ def main():
         work = Path(directory)
         tools = TestToolchain(args.cxx, args.verilator, work)
 
-        def run(command):
+        def run(command, timeout=180):
             result = subprocess.run(tools.command(command), cwd=work, env=tools.env,
-                                    capture_output=True, text=True, timeout=180)
+                                    capture_output=True, text=True, timeout=timeout)
             if result.returncode:
                 logs = "".join(path.read_text()[-3000:] for path in work.rglob("*.log"))
                 raise AssertionError((command, result.stdout, result.stderr, logs))
@@ -47,11 +47,12 @@ def main():
                             f'extern NarrowArithmeticCast<{width}> cpphdl_top;\n')
             for chunk in (0, 2):
                 output = work / ("graph-" + str(width) + "-" + str(chunk))
+                print(f"width {width}: building native graph with chunk size {chunk}", flush=True)
                 run([args.cpphdl, "--native-graph", "--top", "cpphdl_top",
                      "--chunk-size=" + str(chunk), *(["--split-chunks=4"] if chunk else []),
                      "--cxx", args.cxx, "--frontend-flag=-I" + str(work), "--output", output,
                      "--runner", runner, seed, "--", *flags, "-DNARROW_GRAPH",
-                     "-fsanitize=address,undefined"])
+                     "-fsanitize=address,undefined"], timeout=300)
                 run([output / "run"])
 
         deep = work / "NarrowArithmeticCast.sv"

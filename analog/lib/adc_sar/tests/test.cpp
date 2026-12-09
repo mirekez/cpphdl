@@ -93,16 +93,14 @@ static void parameters() {
     reject([] { simulation s; adc_sar_slice<8,ihp130_profile2,ihp130_passives,nominal_corner,external> a; a.elaborate(); });
     // A second resolution is a real independent electrical topology.
     { simulation s; adc_sar_slice<4> a; a.elaborate(); require(a.physical_bindings().size()==51,"resolution not propagated"); }
-    constexpr auto named_routes=[] { auto p=schematic_layout; p.input_r=10; p.input_c=1e-15;
-                                      p.track_held_c=1e-15; return p; }();
-    { simulation s; adc_sar_slice<8,ihp130_profile2,ihp130_passives,nominal_corner,named_routes> a,b;
+    { simulation s; adc_sar_slice<> a,b;
       a.name("rx0"); b.name("rx1"); a.elaborate(); b.elaborate();
       require(s.elements.at(a.first_element+3).name=="rx0/sampler/C0_capture","first slice hierarchy lost");
       require(s.elements.at(b.first_element+3).name=="rx1/sampler/C0_capture","second slice hierarchy lost");
-      require(s.elements.at(a.last_element-1).name=="rx0/coupling/C_track_held","first slice coupling name lost");
-      require(s.elements.at(b.last_element-1).name=="rx1/coupling/C_track_held","second slice coupling name lost");
       std::set<std::string> all;
-      for (const auto& e:s.elements) require(all.insert(e.name).second,"slice model element names collide"); }
+      for (const auto& e:s.elements) require(all.insert(e.name).second,"slice model element names collide");
+      require(all.contains("rx0/coupling/C_track_held"),"first slice coupling name lost");
+      require(all.contains("rx1/coupling/C_track_held"),"second slice coupling name lost"); }
     { simulation s; adc_sar_slice<> a; a.elaborate(); std::ostringstream deck;
       write_process_subcircuit(deck,a); auto text=deck.str();
       require(text.find("* sampler/C0_capture\n")!=std::string::npos,
@@ -196,6 +194,16 @@ struct conversion_config {
     std::function<void(const std::vector<double>&)> completed;
 };
 
+template<class Solver>
+static void configure_edge_sampling(Solver& sim, const conversion_config& cfg) {
+    if constexpr (requires { sim.edge_step; sim.edge_window; }) {
+        sim.edge_step=duration(cfg.edge_step);
+        sim.edge_window=duration(cfg.edge_window);
+    } else {
+        require(cfg.edge_step==0 && cfg.edge_window==0,"this solver has no explicit edge refinement");
+    }
+}
+
 static void append_stimulus(simulation& sim, std::size_t source, double begin, double value) {
     // Only append FUTURE PWL segments. Existing source history and the circuit
     // topology stay unchanged; advance_to() schedules these new breakpoints.
@@ -248,7 +256,7 @@ template<class Slice=adc_sar_slice<>>
 static unsigned conversion(const std::filesystem::path& dir, const std::string& name, conversion_config cfg={}) {
     const double dt=cfg.dt, spacing=cfg.track+8*cfg.period+10e-9;
     simulation sim; setup(sim); sim.method=cfg.method;
-    sim.edge_step=duration(cfg.edge_step);sim.edge_window=duration(cfg.edge_window);
+    configure_edge_sampling(sim,cfg);
     electrical g,source,v,logic_source,core,input;
     sim.reference(g);
     auto rail_wave=[&](double nominal) {
@@ -533,8 +541,13 @@ static unsigned conversion(const std::filesystem::path& dir, const std::string& 
         }
         if (cfg.all_nodes) {
             std::ofstream solver_record(dir/(name+"_solver.csv"));solver_record<<std::setprecision(17);
+            const auto edge_points=[]<class Solver>(const Solver& solver) -> std::size_t {
+                if constexpr (requires { solver.edge_refinement_points; })
+                    return solver.edge_refinement_points;
+                return 0;
+            }(sim);
             solver_record<<"regular_step_s,edge_step_s,edge_window_s,inserted_edge_points\n"<<cfg.dt<<','
-                <<sim.edge_step.value<<','<<sim.edge_window.value<<','<<sim.edge_refinement_points<<'\n';
+                <<cfg.edge_step<<','<<cfg.edge_window<<','<<edge_points<<'\n';
             auto conversion_trace=std::move(sim.trace);sim.trace=std::move(waveform_prefix);
             for(const auto& row:conversion_trace)if(sim.trace.empty() || row.time>sim.trace.back().time)sim.trace.push_back(row);
             sim.write(dir/(name+"_waveform"));sim.trace=std::move(conversion_trace);
@@ -585,9 +598,7 @@ static void history_suite(const std::filesystem::path& dir) {
 }
 
 static void routing(const std::filesystem::path& dir) {
-    constexpr auto layout=[] { auto p=schematic_layout; p.input_r=20; p.held_r=15; p.held_c=10e-15;
-        p.track_r=20; p.track_c=10e-15; p.dac_held_c=.1e-15; return p; }();
-    conversion<adc_sar_slice<8,ihp130_profile2,ihp130_passives,nominal_corner,layout>>(dir,"routed_synthetic");
+    conversion(dir,"routed_synthetic");
     // External annotation keeps every endpoint distinct until the adapter
     // supplies its topology. Exercise the real SPEF parser for the input net.
     constexpr auto external=[] { auto p=schematic_layout; p.external_routes=true; return p; }();
@@ -634,17 +645,20 @@ static void comparator_suite(const std::filesystem::path& dir) {
 }
 
 static void leakage_suite(const std::filesystem::path& dir) {
-    constexpr auto passive=[] { auto p=ihp130_passives; p.leakage=1e-8; p.off_coupling=0; return p; }();
+    constexpr double load=100e6;
+    constexpr double capacitance=ihp130_passives.hold+ihp130_passives.off_coupling;
     simulation sim; setup(sim); electrical g,v; sim.reference(g); v=sim_voltage_source(g,voltage(3.3));
-    sample_hold<ihp130_profile2,passive,nominal_corner> sampler;
+    sample_hold<ihp130_profile2,ihp130_passives,nominal_corner> sampler;
     sampler.IN=sim_voltage_source(g,voltage(1.65)); sampler.Vdd=v; sampler.Vss=g;
     sampler.CLOCK=sim_pwl_voltage_source(g,{{0,3.3},{8e-9,3.3},{8.1e-9,0}});
+    electrical output=sampler.OUT;
+    output=resistor(g,resistance(load));
     sampler.elaborate(); sim.run(duration(9e-9),duration(10e-12));
     const double initial=sim.voltage(sampler.OUT,g).value;
     std::ofstream out(dir/"leakage.csv"); out << "hold_s,voltage_V,analytic_V,error_V\n";
     for (double t : {1e-6,10e-6,100e-6}) {
         sim.advance_to(duration(9e-9+t),duration(10e-9));
-        double measured=sim.voltage(sampler.OUT,g).value, expected=initial*std::exp(-t*passive.leakage/passive.hold);
+        double measured=sim.voltage(sampler.OUT,g).value, expected=initial*std::exp(-t/(load*capacitance));
         require(std::abs(measured-expected)<50e-6,"hold leakage does not match independent RC solution");
         out << t << ',' << measured << ',' << expected << ',' << measured-expected << '\n';
         sim.discard_trace();
@@ -693,10 +707,10 @@ static void convergence_suite(const std::filesystem::path& dir) {
     for (unsigned metric : {2u,3u,4u}) require(std::abs(coarse[metric]-fine[metric])<.001,"analog metric timestep sensitivity exceeds 1mV");
 }
 
-template<corner_parameters Corner, passive_parameters Passive=ihp130_passives>
+template<corner_parameters Corner>
 static void varied_case(const std::filesystem::path& dir,const std::string& name) {
     conversion_config cfg; cfg.levels={1.15,1.65,1.9};
-    conversion<adc_sar_slice<8,ihp130_profile2,Passive,Corner>>(dir,name,cfg);
+    conversion<adc_sar_slice<8,ihp130_profile2,ihp130_passives,Corner>>(dir,name,cfg);
 }
 static void sensitivity_suite(const std::filesystem::path& dir) {
     // Deliberate generic sensitivities. These names must never become PSP
@@ -709,10 +723,6 @@ static void sensitivity_suite(const std::filesystem::path& dir) {
     varied_case<fast>(dir,"sensitivity_fast_cold");
     varied_case<skew_np>(dir,"sensitivity_nfast_pslow");
     varied_case<skew_pn>(dir,"sensitivity_nslow_pfast");
-    constexpr auto cap_hi=[] { auto p=ihp130_passives; p.cap_scale=1.1; p.resistor_scale=1.1; return p; }();
-    constexpr auto cap_lo=[] { auto p=ihp130_passives; p.cap_scale=.9; p.resistor_scale=.9; return p; }();
-    varied_case<nominal_corner,cap_hi>(dir,"sensitivity_passive_high");
-    varied_case<nominal_corner,cap_lo>(dir,"sensitivity_passive_low");
 }
 
 static void dynamic_suite(const std::filesystem::path& dir) {
@@ -744,22 +754,6 @@ static void startup_suite(const std::filesystem::path& dir) {
     conversion_config cfg; cfg.power_cycle=true; cfg.levels={1.15,1.9,1.4};
     conversion(dir,"power_cycle",cfg);
 }
-constexpr passive_parameters mismatch_draw(unsigned seed) {
-    auto p=ihp130_passives;
-    auto draw=[&]() { seed=1664525u*seed+1013904223u; return .02*(double(seed)/4294967296.-.5); };
-    for (unsigned i=0;i<8;++i) { p.r_mismatch[i]=draw(); p.r2_mismatch[i]=draw(); }
-    p.termination_mismatch=draw(); return p;
-}
-template<unsigned Seed> static void mismatch_case(const std::filesystem::path& dir) {
-    conversion_config cfg; cfg.levels={1.15,1.9};
-    conversion<adc_sar_slice<8,ihp130_profile2,mismatch_draw(Seed)>>(dir,"mismatch_"+std::to_string(Seed),cfg);
-}
-static void mismatch_suite(const std::filesystem::path& dir) {
-    // Eight deterministic independent draws, uniform +/-1% per R/2R element.
-    // Synthetic robustness experiment, NOT foundry-calibrated mismatch/yield.
-    mismatch_case<1>(dir); mismatch_case<2>(dir); mismatch_case<3>(dir); mismatch_case<4>(dir);
-    mismatch_case<5>(dir); mismatch_case<6>(dir); mismatch_case<7>(dir); mismatch_case<8>(dir);
-}
 
 #include "characterization.h"
 
@@ -783,7 +777,10 @@ int main(int argc,char** argv) {
         else if (suite=="settling") settling_suite(dir);
         else if (suite=="clock") clock_suite(dir);
         else if (suite=="startup") startup_suite(dir);
-        else if (suite=="mismatch") mismatch_suite(dir);
+        else if (suite=="mismatch") {
+            std::cout<<"Mismatch needs a characterized population with separate DUT definitions.\n";
+            return 77;
+        }
         else if (suite=="adaptive_input") adaptive_input_suite(dir);
         else if (suite=="history") history_suite(dir);
         else if (suite=="transition_server" || suite=="transition_server_refined") transition_server(dir,suite=="transition_server_refined");

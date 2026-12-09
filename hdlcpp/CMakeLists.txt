@@ -173,7 +173,9 @@ if(Python3_Interpreter_FOUND)
             --hdlcpp "$<TARGET_FILE:hdlcpp>" --cxx "${CPPHDL_TEST_CXX}"
             --verilator "${HDLCPP_WIDTHS_VERILATOR}"
             --work "${CMAKE_CURRENT_BINARY_DIR}/nested-packed")
-        set_tests_properties(hdlcpp_nested_packed_verilator PROPERTIES TIMEOUT 600)
+        # The form and width matrix builds thirteen Verilator models in series.
+        set_tests_properties(hdlcpp_nested_packed_verilator PROPERTIES TIMEOUT 1200
+            ENVIRONMENT "PYTHONUNBUFFERED=1")
     endif()
     add_test(NAME hdlcpp_declared_ranges_cpp COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/../tests/hdlcpp/DeclaredRangesChecks.py"
@@ -186,7 +188,9 @@ if(Python3_Interpreter_FOUND)
             --hdlcpp "$<TARGET_FILE:hdlcpp>" --cxx "${CPPHDL_TEST_CXX}"
             --verilator "${HDLCPP_WIDTHS_VERILATOR}"
             --work "${CMAKE_CURRENT_BINARY_DIR}/declared-ranges")
-        set_tests_properties(hdlcpp_declared_ranges_verilator PROPERTIES TIMEOUT 240)
+        # The five range specializations each build a separate Verilator model.
+        set_tests_properties(hdlcpp_declared_ranges_verilator PROPERTIES TIMEOUT 600
+            ENVIRONMENT "PYTHONUNBUFFERED=1")
     endif()
     add_test(NAME hdlcpp_xperm_cpp COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/../tests/hdlcpp/XpermChecks.py"

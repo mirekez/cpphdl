@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 
 
@@ -13,6 +14,8 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     for n in ('cpphdl','cxx','verilator','work'):
         p.add_argument('--'+n,type=Path,required=True)
+    p.add_argument('--replace-output', action='store_true',
+                   help='Replace generated output from the preceding run')
     a=p.parse_args()
     for n in ('cpphdl','cxx','verilator','work'):setattr(a,n,getattr(a,n).resolve())
     tests=Path(__file__).resolve().parent;root=tests.parents[1]
@@ -36,6 +39,8 @@ def main():
     try:
         for lanes in (2,4):
             work=a.work/f'lanes-{lanes}'
+            if a.replace_output and work.exists():
+                shutil.rmtree(work)
             if work.exists():
                 for i in range(1,1000):
                     previous=a.work/f'lanes-{lanes}-previous-{i}'

@@ -54,10 +54,9 @@ static void model(const std::filesystem::path& dir) {
     }
     // Parameter propagation into the slice factory, including PDK MIM TC and layout C.
     constexpr auto hot=[] { auto c=nominal_corner;c.temperature=125;return c; }();
-    constexpr auto layout=[] { auto l=schematic_layout;l.held_c=.2e-12;return l; }();
-    using Hot=adc_sar_slice<8,ihp130_profile2,ihp130_passives,hot,layout>;
+    using Hot=adc_sar_slice<8,ihp130_profile2,ihp130_passives,hot>;
     auto hot_record=Hot::sample_noise(256,50e-9,1);
-    require(std::abs(hot_record.capacitance_F-(1e-12*(1+3.6e-6*98+2e-9*98*98)+.2e-12))<1e-27,
+    require(std::abs(hot_record.capacitance_F-(1e-12*(1+3.6e-6*98+2e-9*98*98)+qualification_layout.held_c))<1e-27,
             "slice C/temperature/layout noise binding lost");
     constexpr auto extracted=[] { auto l=schematic_layout;l.external_routes=true;return l; }();
     using Extracted=adc_sar_slice<8,ihp130_profile2,ihp130_passives,nominal_corner,extracted>;

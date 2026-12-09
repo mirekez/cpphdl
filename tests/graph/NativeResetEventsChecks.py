@@ -26,6 +26,12 @@ with tempfile.TemporaryDirectory(prefix='cpphdl-reset-events-') as directory:
 #include <cassert>
 using namespace cpphdl::graph;
 int main(int argc,char**argv) {
+    // Scoped native options apply to the scope itself and its descendants.
+    assert(nativeScopeContains("unit1", "unit1"));
+    assert(nativeScopeContains("unit1", "unit1.child"));
+    assert(nativeScopeContains("unit1", "unit1/child"));
+    assert(!nativeScopeContains("unit1", "unit10"));
+    assert(!nativeScopeContains("unit1", "unit"));
     Graph g; g.clockContract=ClockContract::ExplicitEvents;
     auto input=[&](const char*name){auto v=g.wire(1,name,"input");g.ports.push_back({name,v,true});return v;};
     auto clk=input("clk"),slow=input("slow"),reset=input("reset");

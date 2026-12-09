@@ -85,6 +85,11 @@ option(CPPHDL_BUILD_ANALOG "Build analog schemas, mixed-signal examples and Veri
 option(CPPHDL_BUILD_STATIC "Also build a fully static Linux cpphdl-static executable (requires static dependencies)" OFF)
 
 include(CTest)
+if(BUILD_TESTING)
+  configure_file(cmake/CpphdlTestScratch.cmake.in CpphdlTestScratch.cmake @ONLY)
+  set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES
+    "${CMAKE_CURRENT_BINARY_DIR}/CpphdlTestScratch.cmake")
+endif()
 include(cmake/CpphdlTestToolchain.cmake)
 add_compile_definitions(CPPHDL_CMAKE_CXX_COMPILER="${CPPHDL_TEST_CXX}")
 add_compile_definitions(CPPHDL_TEST_CONVERTER="${CMAKE_BINARY_DIR}/${CPPHDL_TEST_TARGET}")

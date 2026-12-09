@@ -6,6 +6,7 @@ import json
 import os
 import re
 from pathlib import Path
+import shutil
 import subprocess
 
 
@@ -13,6 +14,8 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     for key in ('cpphdl','cxx','verilator','work'):p.add_argument('--'+key,type=Path,required=True)
     p.add_argument('--cases',type=int,nargs='+',choices=range(24),default=list(range(24)))
+    p.add_argument('--replace-output', action='store_true',
+                   help='Replace generated output from the preceding run')
     a=p.parse_args()
     for key in ('cpphdl','cxx','verilator','work'):setattr(a,key,getattr(a,key).resolve())
     tests=Path(__file__).resolve().parent;root=tests.parents[1]
@@ -35,6 +38,8 @@ def main():
         return text
     def fresh(name):
         directory=a.work/name
+        if a.replace_output and directory.exists():
+            shutil.rmtree(directory)
         if directory.exists():
             for i in range(1000):
                 old=a.work/f'{name}-previous-{i}'

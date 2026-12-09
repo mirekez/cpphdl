@@ -1987,9 +1987,22 @@ int main(int argc, char** argv)
         const std::string verilator_source = L2CACHE_TEST_SOURCE_FILE;
         std::cout << "Building verilator simulation... =============================================================\n";
         auto start = std::chrono::high_resolution_clock::now();
+        const char* previous_cflags = std::getenv("CPPHDL_VERILATOR_CFLAGS");
+        const bool had_cflags = previous_cflags != nullptr;
+        const std::string extra_cflags = had_cflags ? previous_cflags : "";
         auto compile_l2 = [&](int index, size_t cache_size, size_t port_bits, size_t mem_ports, size_t ways, size_t cpu_ports) {
             if (only != -1 && only != index) {
                 return true;
+            }
+            // Match the host testbench specialization to this RTL model's parameters.
+            std::ostringstream case_cflags;
+            case_cflags << extra_cflags << " -DL2CACHE_TEST_CASE=" << index
+                        << " -DL2CACHE_TEST_CPU_PORTS=" << cpu_ports
+                        << " -DL2CACHE_TEST_PARAMETERS=" << cache_size << ',' << port_bits
+                        << ',' << mem_ports << ',' << ways << ',' << cpu_ports;
+            if (setenv("CPPHDL_VERILATOR_CFLAGS", case_cflags.str().c_str(), 1) != 0) {
+                std::cerr << "Could not set the Verilator testbench flags for L2 case " << index << '\n';
+                return false;
             }
             return VerilatorCompile(verilator_source, L2CACHE_TEST_TOP_NAME, {"L2CacheRamBank"},
                 {(source_root / "include").string(),
@@ -2014,6 +2027,11 @@ int main(int argc, char** argv)
         ok &= compile_l2(18, 65536, 64, 8, 1, cpu_ports);
         ok &= compile_l2(19, 65536, 64, 8, 2, cpu_ports);
         ok &= compile_l2(20, 65536, 64, 8, 4, cpu_ports);
+        if (had_cflags) {
+            setenv("CPPHDL_VERILATOR_CFLAGS", extra_cflags.c_str(), 1);
+        } else {
+            unsetenv("CPPHDL_VERILATOR_CFLAGS");
+        }
         auto compile_us = ((std::chrono::duration_cast<std::chrono::microseconds>(
             std::chrono::high_resolution_clock::now() - start)).count());
         std::cout << "Executing tests... ===========================================================================\n";
@@ -2048,6 +2066,14 @@ int main(int argc, char** argv)
     Verilated::commandArgs(argc, argv);
 #endif
 
+#if defined(VERILATOR) && defined(L2CACHE_TEST_CASE)
+    if ((only != -1 && only != L2CACHE_TEST_CASE) || cpu_ports != L2CACHE_TEST_CPU_PORTS) {
+        std::cerr << "This Verilator model was built for L2 case " << L2CACHE_TEST_CASE
+                  << " with " << L2CACHE_TEST_CPU_PORTS << " CPU ports\n";
+        return 2;
+    }
+    return !TestL2Cache<L2CACHE_TEST_PARAMETERS>().run();
+#else
 #define RUN_L2(index, cache_size, port_bits, mem_ports, ways) \
     if (only == -1 || only == index) { \
         ok = ok && (configured_cpu_ports ? \
@@ -2080,6 +2106,7 @@ int main(int argc, char** argv)
     RUN_L2(23, 65536, 256, 8, 4);
 #undef RUN_L2
     return !ok;
+#endif
 }
 
 #ifdef MAIN_FILE_INCLUDED

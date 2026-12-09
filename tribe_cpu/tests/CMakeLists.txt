@@ -257,11 +257,25 @@ foreach(src ${TRIBE_TEST_SOURCES})
     set(verilator_ctest_work_dir "${CMAKE_CURRENT_BINARY_DIR}/ctest/${target_name}_verilator")
     file(MAKE_DIRECTORY "${verilator_ctest_work_dir}")
 
+    set(verilator_source "${src}")
+    if(target_name STREQUAL "L2Cache_test")
+        # Extract the parameterized RTL from the DUT and RAM directly. The
+        # native harness instantiates the whole test matrix in one translation unit.
+        set(verilator_source "${verilator_ctest_work_dir}/L2CacheRtl.cpp")
+        file(CONFIGURE OUTPUT "${verilator_source}" CONTENT [=[
+#include "l2/L2Cache.h"
+#include "Axi4Ram.h"
+L2Cache<16384, 64, 32, 1, 32, 32, 4, 1> l2_cache;
+Axi4Ram<32, 4, 256, 65536> l2_test_ram;
+]=])
+        set_property(TARGET ${target_name} APPEND PROPERTY LINK_DEPENDS "${verilator_source}")
+    endif()
+
     add_custom_command(
         TARGET ${target_name}
         POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E make_directory generated
-        COMMAND $<TARGET_FILE:${CPPHDL_TEST_TARGET}> ${src} ${CPPHDL_TOOLCHAIN_ARG_LIST}
+        COMMAND $<TARGET_FILE:${CPPHDL_TEST_TARGET}> "${verilator_source}" ${CPPHDL_TOOLCHAIN_ARG_LIST}
                 ${TRIBE_CPPHDL_CLOCK_ARGS}
                 ${TRIBE_CPPHDL_FEATURE_ARGS}
                 ${cpphdl_extra_defines}
@@ -359,6 +373,10 @@ foreach(src ${TRIBE_TEST_SOURCES})
             TIMEOUT ${verilator_test_timeout}
             ENVIRONMENT "${TRIBE_CTEST_ENVIRONMENT}"
         )
+        if(target_name STREQUAL "CLINT_test")
+            # The bare-metal check uses the same model as the Tribe64 ISA suites.
+            set_tests_properties(CLINT_test_verilator PROPERTIES RESOURCE_LOCK Tribe64_verilator_model)
+        endif()
         if(target_name STREQUAL "L2Cache_test")
             set(l2_multi_verilator_ctest_work_dir
                 "${CMAKE_CURRENT_BINARY_DIR}/ctest/L2CacheMulti_test_verilator")
@@ -371,7 +389,9 @@ foreach(src ${TRIBE_TEST_SOURCES})
             )
             set_tests_properties(L2CacheMulti_test_verilator PROPERTIES
                 SKIP_RETURN_CODE 77
-                TIMEOUT ${verilator_test_timeout}
+                # The configured-port sweep builds twelve separate RTL models.
+                PROCESSORS 4
+                TIMEOUT 2400
                 ENVIRONMENT "${TRIBE_CTEST_ENVIRONMENT}"
             )
         endif()
@@ -414,7 +434,8 @@ function(add_tribe_width_tests width target_name)
     )
     set_tests_properties(${prefix}_rv32_spike_fragments_verilator PROPERTIES
         SKIP_RETURN_CODE 77
-        TIMEOUT 300
+        PROCESSORS 4
+        TIMEOUT 600
         ENVIRONMENT "TRIBE_SPIKE_FRAGMENTS_BACKEND=verilator;TRIBE_SPIKE_FRAGMENTS_VERILATOR_BIN=${verilator_bin};CPPHDL_TOOLCHAIN_ARGS=${CPPHDL_TOOLCHAIN_ARGS}"
         RESOURCE_LOCK "${prefix}_verilator_model"
     )
@@ -445,7 +466,8 @@ function(add_tribe_width_tests width target_name)
     )
     set_tests_properties(${prefix}_riscv_tests_rv32_verilator PROPERTIES
         SKIP_RETURN_CODE 77
-        TIMEOUT 300
+        PROCESSORS 4
+        TIMEOUT 600
         ENVIRONMENT "TRIBE_RISCV_TESTS_BACKEND=verilator;TRIBE_RISCV_TESTS_VERILATOR_BIN=${verilator_bin};TRIBE_RISCV_TESTS_PATTERN=rv32ui-p-* rv32ua-p-* rv32um-p-* rv32uc-p-rvc;TRIBE_RISCV_TESTS_EXCLUDE_PATTERN=rv32ui-p-ma_data;CPPHDL_TOOLCHAIN_ARGS=${CPPHDL_TOOLCHAIN_ARGS}"
         RESOURCE_LOCK "${prefix}_verilator_model"
     )
@@ -477,6 +499,7 @@ function(add_tribe_width_tests width target_name)
     )
     set_tests_properties(${prefix}_riscv_arch_test_verilator PROPERTIES
         SKIP_RETURN_CODE 77
+        PROCESSORS 4
         TIMEOUT 2400
         ENVIRONMENT "UV_PYTHON=3.10;MISE_DATA_DIR=${CMAKE_BINARY_DIR}/mise-data;MISE_CACHE_DIR=${CMAKE_BINARY_DIR}/mise-cache;MISE_CONFIG_DIR=${CMAKE_BINARY_DIR}/mise-config;MISE_STATE_DIR=${CMAKE_BINARY_DIR}/mise-state;XDG_DATA_HOME=${CMAKE_BINARY_DIR}/xdg-data;XDG_CACHE_HOME=${CMAKE_BINARY_DIR}/xdg-cache;TRIBE_ARCH_TEST_BACKEND=verilator;TRIBE_ARCH_TEST_VERILATOR_BIN=${verilator_bin};CPPHDL_TOOLCHAIN_ARGS=${CPPHDL_TOOLCHAIN_ARGS}"
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${CMAKE_BINARY_DIR}/pydeps/bin"
@@ -510,8 +533,10 @@ function(add_tribe_width_tests width target_name)
     )
     set_tests_properties(${prefix}_riscv_dv_verilator PROPERTIES
         SKIP_RETURN_CODE 77
-        TIMEOUT 120
-        ENVIRONMENT "TRIBE_RISCV_DV_PYTHON=${Python3_EXECUTABLE};TRIBE_RISCV_DV_ISA=rv32imac_zicsr_zifencei;TRIBE_RISCV_DV_BACKEND=verilator;TRIBE_RISCV_DV_VERILATOR_BIN=${verilator_bin};CPPHDL_TOOLCHAIN_ARGS=${CPPHDL_TOOLCHAIN_ARGS}"
+        # Allow time to build the RTL model before generating and running the programs.
+        PROCESSORS 4
+        TIMEOUT 600
+        ENVIRONMENT "TRIBE_RISCV_DV_PYTHON=${Python3_EXECUTABLE};TRIBE_RISCV_DV_ISA=rv32imac_zicsr_zifencei;TRIBE_RISCV_DV_BACKEND=verilator;TRIBE_RISCV_DV_VERILATOR_BIN=${verilator_bin};CPPHDL_TOOLCHAIN_ARGS=${CPPHDL_TOOLCHAIN_ARGS};PYTHONUNBUFFERED=1"
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${TRIBE_PYTHON_BIN_DIR}"
         RESOURCE_LOCK "${prefix}_verilator_model"
     )
@@ -549,7 +574,8 @@ function(add_soc_width_tests width target_name)
     )
     set_tests_properties(${prefix}_rv32_spike_fragments_verilator PROPERTIES
         SKIP_RETURN_CODE 77
-        TIMEOUT 300
+        PROCESSORS 4
+        TIMEOUT 600
         ENVIRONMENT "TRIBE_SPIKE_FRAGMENTS_BACKEND=verilator;TRIBE_SPIKE_FRAGMENTS_VERILATOR_BIN=${verilator_bin};CPPHDL_TOOLCHAIN_ARGS=${CPPHDL_TOOLCHAIN_ARGS}"
         RESOURCE_LOCK "${prefix}_verilator_model"
     )
@@ -580,7 +606,8 @@ function(add_soc_width_tests width target_name)
     )
     set_tests_properties(${prefix}_riscv_tests_rv32_verilator PROPERTIES
         SKIP_RETURN_CODE 77
-        TIMEOUT 300
+        PROCESSORS 4
+        TIMEOUT 600
         ENVIRONMENT "TRIBE_RISCV_TESTS_BACKEND=verilator;TRIBE_RISCV_TESTS_VERILATOR_BIN=${verilator_bin};TRIBE_RISCV_TESTS_PATTERN=rv32ui-p-* rv32ua-p-* rv32um-p-* rv32uc-p-rvc;TRIBE_RISCV_TESTS_EXCLUDE_PATTERN=rv32ui-p-ma_data;CPPHDL_TOOLCHAIN_ARGS=${CPPHDL_TOOLCHAIN_ARGS}"
         RESOURCE_LOCK "${prefix}_verilator_model"
     )
@@ -612,6 +639,7 @@ function(add_soc_width_tests width target_name)
     )
     set_tests_properties(${prefix}_riscv_arch_test_verilator PROPERTIES
         SKIP_RETURN_CODE 77
+        PROCESSORS 4
         TIMEOUT 2400
         ENVIRONMENT "UV_PYTHON=3.10;MISE_DATA_DIR=${CMAKE_BINARY_DIR}/mise-data;MISE_CACHE_DIR=${CMAKE_BINARY_DIR}/mise-cache;MISE_CONFIG_DIR=${CMAKE_BINARY_DIR}/mise-config;MISE_STATE_DIR=${CMAKE_BINARY_DIR}/mise-state;XDG_DATA_HOME=${CMAKE_BINARY_DIR}/xdg-data;XDG_CACHE_HOME=${CMAKE_BINARY_DIR}/xdg-cache;TRIBE_ARCH_TEST_BACKEND=verilator;TRIBE_ARCH_TEST_VERILATOR_BIN=${verilator_bin};CPPHDL_TOOLCHAIN_ARGS=${CPPHDL_TOOLCHAIN_ARGS}"
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${CMAKE_BINARY_DIR}/pydeps/bin"
@@ -645,8 +673,10 @@ function(add_soc_width_tests width target_name)
     )
     set_tests_properties(${prefix}_riscv_dv_verilator PROPERTIES
         SKIP_RETURN_CODE 77
-        TIMEOUT 120
-        ENVIRONMENT "TRIBE_RISCV_DV_PYTHON=${Python3_EXECUTABLE};TRIBE_RISCV_DV_ISA=rv32imac_zicsr_zifencei;TRIBE_RISCV_DV_BACKEND=verilator;TRIBE_RISCV_DV_VERILATOR_BIN=${verilator_bin};CPPHDL_TOOLCHAIN_ARGS=${CPPHDL_TOOLCHAIN_ARGS}"
+        # Allow time to build the RTL model before generating and running the programs.
+        PROCESSORS 4
+        TIMEOUT 600
+        ENVIRONMENT "TRIBE_RISCV_DV_PYTHON=${Python3_EXECUTABLE};TRIBE_RISCV_DV_ISA=rv32imac_zicsr_zifencei;TRIBE_RISCV_DV_BACKEND=verilator;TRIBE_RISCV_DV_VERILATOR_BIN=${verilator_bin};CPPHDL_TOOLCHAIN_ARGS=${CPPHDL_TOOLCHAIN_ARGS};PYTHONUNBUFFERED=1"
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${TRIBE_PYTHON_BIN_DIR}"
         RESOURCE_LOCK "${prefix}_verilator_model"
     )

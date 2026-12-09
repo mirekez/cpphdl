@@ -111,15 +111,13 @@ reported separately.
 
 ```cpp
 using namespace analog::adc_sar;
-constexpr auto extracted = [] {
-    auto p = schematic_layout;
-    p.input_r = 20;       // ohms, replace with an extraction result
-    p.held_c = 10e-15;    // farads, WIRE capacitance only
-    return p;
-}();
-using Slice = adc_sar_slice<8, ihp130_profile2, ihp130_passives,
-                            nominal_corner, extracted>;
+using Slice = adc_sar_slice<>;
 ```
+
+The generic qualification DUT uses `qualification_layout` and the fixed device
+and passive values in [parameters.h](parameters.h). See [requirements.md](requirements.md)
+for the internal RC values and the external fixture boundary. The historical
+measurement tables below predate this fixed layout.
 
 All numeric configuration groups are C++20 structural template arguments, not
 hidden process constants. `Devices`, `Passives`, `Corner`, `Layout`, `Limits` and `Noise`
@@ -250,6 +248,152 @@ must consume those same bindings; a separate chip hierarchy is not
 automatically retargeted by this library.
 
 ## Running and interpreting tests
+
+From `analog/`, use [the C++ runner](cpphdl_tests.cpp) to select an experiment.
+
+```sh
+# Full DNL for the eight SS rail/temperature points.
+cpphdl_adc_tests --metric dnl --corner SS --jobs 6
+
+# Preliminary DNL at the eight SS rail/temperature points.
+cpphdl_adc_tests --preliminary --corner SS --jobs 6
+
+# Preliminary INL, hold error, and spectral metrics at all 32 points.
+cpphdl_adc_tests --preliminary --metric inl --metric absolute_hold \
+    --metric sndr --metric enob --metric sfdr --jobs 4
+
+# Remaining preliminary product metrics at all 32 points.
+cpphdl_adc_tests --preliminary --metric average_power --metric peak_current \
+    --metric input_noise --metric jitter --metric kickback --metric psrr \
+    --metric yield --jobs 6
+
+# Inspect just the narrow midscale bin at SS-1.
+cpphdl_adc_tests --metric dnl --focus-code 127 --point SS-1
+
+# Compare the forced DAC step at 2 ns and 20 ns at SS-1.
+cpphdl_adc_tests --metric dac_carry --point SS-1
+```
+
+`--point` selects one rail/temperature combination. `--corner` selects all eight
+combinations for a MOS corner and writes its report under the work directory.
+The focused DNL probe can also take `--corner SS`. It measures a single ADC bin
+against the nominal LSB. The `dac_carry` experiment forces codes 127 and 128 and
+reports the DAC voltage step at the preamp input and the forced-switching current
+peak. Both diagnostics write evidence under `runs/`. The full DNL metric performs
+the bidirectional endpoint-fit sweep used in the checklist.
+
+`--preliminary` estimates DNL over the inclusive code bins in
+`preliminary_dnl_intervals` near the top of `cpphdl_tests.cpp`. The default
+probes code 127 at each selected operating point. This is roughly 1% of the
+full sweep's 91–102 complete bins. For a wider spot check, set the intervals
+as shown and rebuild the runner.
+
+```cpp
+constexpr std::array preliminary_dnl_intervals{
+    CodeInterval{95, 96},
+    CodeInterval{127, 127},
+    CodeInterval{159, 160},
+};
+```
+
+Keep intervals in ascending order within codes 1 through 254. Each interval
+shares the transition brackets between adjacent bins. The runner brackets in
+both directions to 1/32 of a nominal LSB and probes each refinement voltage
+once. The `dnl_preliminary` result includes signed bounds for every selected
+bin and the code with the largest absolute DNL bound. Evidence goes under
+`runs/` in the work directory. Full-transfer DNL uses the endpoint-fit sweep.
+
+With explicit metrics, preliminary INL brackets the transitions into code 127
+and the first and last transition codes in the specified input range. It reports
+the largest absolute deviation at code 127 from the endpoint line across both
+directions. Preliminary hold error measures three conversions driven low, high,
+then low, using 0.85 V and 2.05 V. SNDR, ENOB, and SFDR share one 32-sample
+coherent run at each operating point. It uses the full spectral stimulus of
+0.45 V peak around 1.45 V and tone bin 5. The preliminary results include
+measurement values without product verdicts.
+
+Average power, peak rail current, and input kickback share one six-conversion
+fixture. The noise estimate is the ideal sampled kT/C contribution using the
+temperature-scaled hold capacitor and the fixed held-node route capacitance.
+The jitter check counts failed conversions in one eight-sample run with 50 ps
+RMS timing jitter and seed 7. PSRR uses a 32-sample IO-rail ripple run at
+0.625 MHz and reports a lower bound if code ripple is below the measurement
+floor. Statistical yield needs calibrated process variation and an approved
+yield criterion.
+
+### Sizing experiment on the archived ideal-route schematic
+
+Bin 127, immediately below the 127-to-128 carry, had the worst DNL in every operating
+point of the archived sweep. On that schematic the worst endpoint-fit bound was 0.2585
+LSB at SS-1. The following SS-1 experiments examined the same bin using the nominal LSB.
+They predate the fixed RC layout. The earlier characterization campaign measured
+a peak of 136.614 mA, which provides a historical comparison for these results.
+See the [current requirements](requirements.md) for approved limits.
+
+| Archived design           | Change                                                                 | Bin 127 absolute bound (LSB) | Measured peak current (mA) |
+| ------------------------- | ---------------------------------------------------------------------- | ---------------------------: | -------------------------: |
+| Baseline                  | Original sizes and 0.25 Ω external reference                           |                     0.265625 |                    160.214 |
+| Stronger ladder drivers   | W and β increased 50% for both polarities; fixed explicit capacitances |                     0.171875 |                    182.052 |
+| Stiffer reference fixture | External source R reduced to 0.10 Ω; same 20 pF                        |                     0.273438 |                    172.694 |
+
+The stronger drivers reduced the midscale error and increased peak current. The current
+design keeps the baseline sizes pending verification with the fixed layout. The
+reference fixture has an ideal source, series R, and shunt C. A reference buffer
+bandwidth requirement needs an active buffer model and a settling budget.
+
+### Fixed-layout midscale check at SS-1
+
+The forced-code test measured the 127-to-128 step at the preamp input. An
+isolated candidate scaled all R and 2R resistors by 1.5, including the
+termination. Both designs used the same MOS sizes and layout values.
+
+| Ladder R | DAC step at 2 ns (LSB) | DAC step at 20 ns (LSB) | Conversion peak current (mA) |
+| -------: | ---------------------: | ----------------------: | ---------------------------: |
+|   1.0 kΩ |               0.743925 |                0.743886 |                      164.168 |
+|   1.5 kΩ |               0.829303 |                0.829177 |                      163.739 |
+
+The gap barely changed between 2 ns and 20 ns. The higher ladder resistance
+widened the gap and slightly lowered the conversion peak. Both peaks exceeded
+the earlier measured peak of 136.614 mA. The full endpoint-fit DNL of the 1.5 kΩ
+candidate is still unmeasured.
+
+### Fixed-layout DAC driver strength at SS-1
+
+Three isolated C++ runs scaled the NMOS and PMOS widths, finger counts, and
+square-law β together. All used SS-1 (3.00 V IO, 1.08 V core, −40 °C), 0.45 µm
+channel lengths, a 1 kΩ ladder, and the same fixed layout, explicit device
+capacitances, and reference source. The preflight checked all 25 route values
+against `requirements.md` and the compiled driver values against each trial's
+documented sizing.
+
+The ADC measurement brackets the transitions into codes 127 and 128 in both
+sweep directions and bounds the absolute bin-width error using the nominal
+11.71875 mV LSB. The separate DAC measurement forces the two codes and reads the
+step at the preamp input after 20 ns. The power measurements use the conversion
+fixture. Peak current is the larger of the two rail peaks, and average power is
+the largest cycle average of the combined IO and core power.
+
+| Driver scale | NMOS W / fingers | PMOS W / fingers | β (A/V²) | DAC step (LSB) | Code 127 DNL bound (LSB) | Peak current (mA) | Max cycle avg. (mW) |
+| ------------ | ---------------- | ---------------- | -------: | -------------: | -----------------------: | ----------------: | ------------------: |
+| 1.25×        | 250 µm / 25      | 500 µm / 50      |     0.10 |       0.797127 |                 0.210938 |           175.557 |             11.1816 |
+| 1.50×        | 300 µm / 30      | 600 µm / 60      |     0.12 |       0.832628 |                 0.171875 |           186.819 |             11.2194 |
+| 2.00×        | 400 µm / 40      | 800 µm / 80      |     0.16 |       0.877011 |                 0.132813 |           208.975 |             11.2928 |
+
+The baseline upward sweep bounded code-127 DNL at 0.262500 LSB. The historical
+checklist comparison was 0.203549 LSB. The 1.25× result spans that value, with an
+absolute DNL interval of 0.199219–0.210938 LSB. The 1.50× driver is the smallest
+size tested whose entire interval is below that comparison in both directions.
+It drew 186.819 mA peak and 11.2194 mW at the highest-power conversion cycle.
+
+This result covers code 127 at SS-1. Full-transfer endpoint-fit DNL across all
+eight SS points remains unverified for the candidate. Its device and route
+capacitances were held fixed, so the result applies to the generic model with
+those capacitances. The default circuit still uses the baseline sizing.
+
+For independent ngspice checks on this revision, write to a fresh work directory with
+`--work ../build/adc-sar-checklist-results-fixed` to keep historical results
+attributable to their circuit.
+
 
 The directory is independently buildable, so library changes do not require
 building the PHY or changing its existing receipts:

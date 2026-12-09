@@ -3,7 +3,7 @@ set -euo pipefail
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 CXX=$(command -v "$1")
 FIXTURE="$REPO/hdlcpp/tests/cva6"
-TEST_ROOT=$(mktemp -d /tmp/cva6-shell-test.XXXXXX)
+TEST_ROOT=$(mktemp -d -t cva6-shell-test.XXXXXX)
 trap 'rm -r -- "$TEST_ROOT"' EXIT
 export CVA6_WORK_ROOT="$TEST_ROOT/unused"
 for script in "$FIXTURE"/.*.sh "$FIXTURE"/build.sh "$FIXTURE"/convert.sh; do bash -n "$script"; done
@@ -153,4 +153,6 @@ build_measurement verilator
 echo changed > "$ROOT/stamps/verilator"
 build_measurement verilator
 [[ "$BUILD_SECONDS" == unmeasured ]]
+rm -r -- "$TEST_ROOT"
+trap - EXIT
 echo 'CVA6 Bash helpers PASS'

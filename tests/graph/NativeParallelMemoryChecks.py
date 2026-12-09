@@ -1,5 +1,6 @@
 """Independent RAM commit lanes preserve snapshots, priorities and failed commits."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import re
@@ -9,6 +10,7 @@ import tempfile
 p=argparse.ArgumentParser(description=__doc__)
 p.add_argument('--cxx',default='g++')
 p.add_argument('--work',type=Path)
+p.add_argument('--jobs',type=int,default=1,help='Independent model builds to run concurrently')
 p.add_argument('--tsan',action='store_true')
 p.add_argument('--active-commits',action='store_true')
 p.add_argument('--task-workers',type=int,nargs='+',default=[None],help='Runtime independent-task worker caps')
@@ -16,6 +18,8 @@ p.add_argument('--memory-workers',type=int,nargs='+',default=[None],help='Runtim
 p.add_argument('--cases',nargs='+',choices=('serial','plain','keys','external','delta','coupled','overlap','tasks'),
                help='Restrict diagnostic runs to these cache modes')
 a=p.parse_args()
+if a.jobs < 1:
+    p.error('--jobs must be positive')
 tmp=tempfile.TemporaryDirectory(prefix='cpphdl-parallel-memory-') if a.work is None else None
 w=Path(tmp.name) if tmp else a.work.resolve();w.mkdir(parents=True,exist_ok=True)
 include=Path(__file__).resolve().parents[2]/'include'
@@ -123,24 +127,46 @@ subprocess.run([*flags,w/'emit.cpp','-o',w/'emit'],check=True)
 cases=[('serial',6,1),('plain',6,0),('keys',6,1),('external',6,0),('delta',6,1),('delta',1,0),('coupled',6,1),('overlap',6,1),('tasks',6,1)]
 if a.cases:cases=[c for c in cases if c[0] in a.cases]
 elif a.tsan:cases=[('delta',6,1),('coupled',6,1),('overlap',6,1),('tasks',6,1)]
-for index,(kind,threads,split) in enumerate(cases):
- d=w/f'{index}-{kind}';d.mkdir(exist_ok=True)
- subprocess.run([w/'emit',d/'model.h',str(threads),kind,str(split),'8',*(['active'] if a.active_commits else [])],check=True)
- generated=(d/'model.h').read_text()
- lanes=int(re.search(r'__cpphdl_memory_commit_lanes = (\d+)',generated)[1])
- if a.active_commits and lanes>1 and kind!='overlap':assert '__cpphdl_active_memory_commits = true;' in generated
- if kind=='coupled':assert 1<=lanes<=6 and '__cpphdl_cached_memory_commits = 0;' not in generated
- elif kind=='overlap':assert 1<lanes<=6
- else:assert lanes==(1 if kind=='serial' or threads==1 else 6)
- source=(w/'run.cpp').read_text().replace('MEMORY_POINTERS',','.join(f'&g.memory{m}' for m in range(8)))
- (d/'run.cpp').write_text(source)
- instrumentation=['-fsanitize=thread','-g'] if a.tsan else []
- subprocess.run([*flags,*instrumentation,'-DRAMS=8',f'-DCOUPLED={int(kind=="coupled")}',f'-DEXPECTED_LANES={lanes}','-I'+str(d),d/'run.cpp',
-                 *sorted(d.glob('model.part.*.cpp')),'-o',d/'run'],check=True)
- for cap in a.task_workers:
-  for memory_cap in a.memory_workers:
-   for dispatch in ('serial','parallel','auto'):
-    env=dict(os.environ,CPPHDL_NATIVE_DISPATCH=dispatch)
-    if cap is not None:env['CPPHDL_NATIVE_TASK_WORKERS']=str(cap)
-    if memory_cap is not None:env['CPPHDL_NATIVE_MEMORY_WORKERS']=str(memory_cap)
-    subprocess.run([d/'run'],env=env,check=True,timeout=60)
+
+
+def check_case(entry):
+    index, (kind, threads, split) = entry
+    directory = w / f'{index}-{kind}'
+    directory.mkdir(exist_ok=True)
+    case = f'{kind}, threads={threads}, split={split}'
+    print(f'Parallel RAM: generating {case}', flush=True)
+    subprocess.run([w / 'emit', directory / 'model.h', str(threads), kind, str(split), '8',
+                    *(['active'] if a.active_commits else [])], check=True)
+    generated = (directory / 'model.h').read_text()
+    lanes = int(re.search(r'__cpphdl_memory_commit_lanes = (\d+)', generated)[1])
+    if a.active_commits and lanes > 1 and kind != 'overlap':
+        assert '__cpphdl_active_memory_commits = true;' in generated
+    if kind == 'coupled':
+        assert 1 <= lanes <= 6 and '__cpphdl_cached_memory_commits = 0;' not in generated
+    elif kind == 'overlap':
+        assert 1 < lanes <= 6
+    else:
+        assert lanes == (1 if kind == 'serial' or threads == 1 else 6)
+    source = (w / 'run.cpp').read_text().replace(
+        'MEMORY_POINTERS', ','.join(f'&g.memory{m}' for m in range(8)))
+    (directory / 'run.cpp').write_text(source)
+    instrumentation = ['-fsanitize=thread', '-g'] if a.tsan else []
+    print(f'Parallel RAM: compiling {case}', flush=True)
+    subprocess.run([*flags, *instrumentation, '-DRAMS=8', f'-DCOUPLED={int(kind == "coupled")}',
+                    f'-DEXPECTED_LANES={lanes}', '-I' + str(directory), directory / 'run.cpp',
+                    *sorted(directory.glob('model.part.*.cpp')), '-o', directory / 'run'], check=True)
+    for cap in a.task_workers:
+        for memory_cap in a.memory_workers:
+            for dispatch in ('serial', 'parallel', 'auto'):
+                env = dict(os.environ, CPPHDL_NATIVE_DISPATCH=dispatch)
+                if cap is not None:
+                    env['CPPHDL_NATIVE_TASK_WORKERS'] = str(cap)
+                if memory_cap is not None:
+                    env['CPPHDL_NATIVE_MEMORY_WORKERS'] = str(memory_cap)
+                subprocess.run([directory / 'run'], env=env, check=True, timeout=60)
+    print(f'Parallel RAM: passed {case}', flush=True)
+
+
+with ThreadPoolExecutor(max_workers=a.jobs) as pool:
+    for _ in pool.map(check_case, enumerate(cases)):
+        pass

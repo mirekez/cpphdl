@@ -42,7 +42,7 @@ class ChipyardPatchTest(unittest.TestCase):
                  '--- /dev/null\n+++ b/created\n@@ -0,0 +1 @@\n+created\n')
         for name in ('chipyard_cpphdl.patch', 'chipyard_cpphdl_options.patch',
                      'chipyard_cpphdl_firtool_zlib.patch', 'chipyard_cpphdl_graph_runtime.patch',
-                     'firrtl_cpphdl.patch'):
+                     'firrtl_cpphdl.patch', 'firrtl_cpphdl_real_params.patch'):
             (product / name).write_text(patch)
         configure_product(product, checkout)
         return repo, checkout, product
@@ -80,6 +80,16 @@ class ChipyardPatchTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('does not apply cleanly', result.stderr)
         self.assertEqual((checkout / 'build.sbt').read_text(), 'user edit\n')
+        self.assertFalse((checkout / 'created').exists())
+
+    def test_missing_patch_stops_before_patching(self):
+        _, checkout, product = self.fixture()
+        missing = product / 'chipyard_cpphdl_graph_runtime.patch'
+        missing.unlink()
+        result = self.install(checkout, product)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(str(missing), result.stderr)
+        self.assertEqual((checkout / 'build.sbt').read_text(), 'original\n')
         self.assertFalse((checkout / 'created').exists())
 
     def test_wrong_revision_stops_before_patching(self):
@@ -144,6 +154,10 @@ class ChipyardPatchTest(unittest.TestCase):
         self.git(repo, 'apply', '--reverse', '--check',
                  '--include=include/circt/Conversion/Exportcpphdl.h',
                  '--include=lib/Conversion/Exportcpphdl/*', ROOT / 'firrtl_cpphdl.patch')
+        real_params = ROOT / 'firrtl_cpphdl_real_params.patch'
+        self.git(repo, 'apply', real_params)
+        self.assertIn('inline static constexpr double cpphdl_parameter_', source.read_text())
+        self.git(repo, 'apply', '--reverse', '--check', real_params)
 
     def test_exporter_detection_preserves_existing_checkouts(self):
         repo, checkout, product = self.fixture()
@@ -204,6 +218,7 @@ class ChipyardPatchTest(unittest.TestCase):
         self.git(repo, 'apply', '--reverse', '--check', ROOT / 'chipyard_cpphdl_options.patch')
         graph_runtime = ROOT / 'chipyard_cpphdl_graph_runtime.patch'
         self.git(repo, 'apply', graph_runtime)
+        subprocess.run(['bash', '-n', str(repo / paths[1])], check=True)
         self.git(repo, 'apply', '--reverse', '--check', ROOT / 'chipyard_cpphdl_options.patch')
         self.git(repo, 'apply', '--reverse', '--check', graph_runtime)
 

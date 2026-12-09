@@ -3674,7 +3674,7 @@ endmodule
     expectNotContains(h, "data_i_in().bits(");
 }
 
-static void testBracedReplicationCountIsNumeric(const char* argv0)
+static void testBracedReplicationPreservesSymbolicWidth(const char* argv0)
 {
     const std::string sv = R"sv(
 module braced_replication_count #(
@@ -3688,8 +3688,8 @@ endmodule
 )sv";
 
     auto h = convertModule(argv0, "braced_replication_count", sv, "");
-    expectContains(h, "logic<(N-1)*(1)>(0ull)");
-    expectContains(h, "? ~0ull : ((1ull <<");
+    expectContains(h, "logic<(N-1)*(1)>(cpphdl::repeat<");
+    expectContains(h, "logic<(N)*(1)>(cpphdl::repeat<");
     expectNotContains(h, "(uint64_t)(cat{");
     expectNotContains(h, "std::declval<config_pkg::cva6_cfg_t>");
 }
@@ -4070,27 +4070,65 @@ static void testConcatPackedArraySliceUsesElementWidth(const char* argv0)
     const std::string sv = R"sv(
 module concat_packed_array_slice #(
     parameter int unsigned W = 64,
-    parameter int unsigned N = 2
+    parameter int unsigned N = 3
 ) (
     input  logic [W-1:0] in_i,
-    output logic [W-1:0] out_o [N]
+    input  logic [W-1:0] shift_q [N-1:0],
+    output logic [W-1:0] out_o [N-1:0]
 );
-  logic [W-1:0] shift_q [N];
-  logic [W-1:0] shift_d [N];
-
-  always_comb begin
-    shift_d = shift_q;
-    shift_d = {in_i, shift_q[N-1:1]};
-    out_o = shift_d;
-  end
+  always_comb out_o = {in_i, shift_q[N-1:1]};
 endmodule
 )sv";
 
-    auto h = convertModule(argv0, "concat_packed_array_slice", sv, "concat_packed_array_slice.W\t64\nconcat_packed_array_slice.N\t2\n");
+    auto h = convertModule(argv0, "concat_packed_array_slice", sv,
+                           "concat_packed_array_slice.W\t64\nconcat_packed_array_slice.N\t3\n");
     expectContains(h, "__cpphdl_slice_out");
     expectContains(h, "logic<(__hdlcpp_range_width(int32_t((W - 1ull)), 0)) * (((N - 1ull))-(1ull)+1)>");
     expectContains(h, "return __cpphdl_slice_out;");
-    expectNotContains(h, "logic<1>((uint64_t)(logic<((uint64_t)(((uint64_t)(W) & ((1ull << 32) - 1ull)))) *");
+
+    const auto dir = fs::temp_directory_path() /
+        ("hdlcpp_module_concat_packed_array_slice_" + std::to_string(::getpid()));
+    const auto runner = dir / "run.cpp";
+    const auto executable = dir / "run";
+    writeFile(runner, R"cpp(
+#include "generated/concat_packed_array_slice.h"
+#include <cassert>
+
+long _system_clock = 0;
+
+struct Harness : concat_packed_array_slice<> {
+    cpphdl::logic<64> head{0x8000000000000089ull};
+    cpphdl::array<3, cpphdl::logic<64>> tail{
+        cpphdl::logic<64>(0x7000000000000001ull),
+        cpphdl::logic<64>(0x900000000000002aull),
+        cpphdl::logic<64>(0xa0000000000000b5ull)};
+
+    void _assign()
+    {
+        in_i_in = _ASSIGN(head);
+        shift_q_in = _ASSIGN(tail);
+        concat_packed_array_slice<>::_assign();
+    }
+};
+
+int main()
+{
+    Harness model;
+    model._assign();
+    ++_system_clock;
+    const auto result = model.out_o_out();
+    assert(result[2] == model.head);
+    assert(result[1] == model.tail[2]);
+    assert(result[0] == model.tail[1]);
+}
+)cpp");
+    const auto include = fs::path(__FILE__).parent_path().parent_path().parent_path() / "include";
+    const auto cxx = std::getenv("CXX");
+    const auto command = shellQuote(cxx ? cxx : CPPHDL_CMAKE_CXX_COMPILER) +
+        " -std=c++23 -I" + shellQuote(include) + " " + shellQuote(runner) +
+        " -o " + shellQuote(executable);
+    assert(std::system(command.c_str()) == 0);
+    assert(std::system(shellQuote(executable).c_str()) == 0);
 }
 
 static void testIntegerLocalparamConcatIsConstexprNumeric(const char* argv0)
@@ -11181,7 +11219,7 @@ int main(int argc, char** argv)
     testCombMethodDependenciesEmitBeforeUsers(argv[0]);
     testParameterizedReplicationInConcatIsValidCatItem(argv[0]);
     testNarrowLogicRangeReadUsesShiftAndMask(argv[0]);
-    testBracedReplicationCountIsNumeric(argv[0]);
+    testBracedReplicationPreservesSymbolicWidth(argv[0]);
     testNumericReplicationConstantUsesIntegerMask(argv[0]);
     testPackageArrayReplicationConstantUsesCppLambda(argv[0]);
     testImportedPackageValueIsQualified(argv[0]);

@@ -70,11 +70,13 @@ struct corner_parameters {
     double mobility_exponent = 0, threshold_tc = 0, leakage_scale = 1;
 };
 struct layout_parameters {
-    double input_r = 0, held_r = 0, dac_r = 0, track_r = 0, evaluate_r = 0;
-    double clear_r = 0, bit_r = 0, decision_r = 0, io_r = 0, core_r = 0, ground_r = 0;
-    double input_c = 0, held_c = 0, dac_c = 0, track_c = 0, evaluate_c = 0;
-    double clear_c = 0, bit_c = 0, decision_c = 0, io_c = 0, core_c = 0;
-    double track_held_c = 0, evaluate_held_c = 0, dac_held_c = 0, aggressor_held_c = 0;
+    // Fixed generic qualification values. R is in ohms and C is in farads.
+    // See requirements.md for the origin and status of each value.
+    double input_r=20, held_r=15, dac_r=5, track_r=20, evaluate_r=20;
+    double clear_r=20, bit_r=20, decision_r=5, io_r=.025, core_r=.025, ground_r=.025;
+    double input_c=100e-15, held_c=10e-15, dac_c=10e-15, track_c=10e-15, evaluate_c=10e-15;
+    double clear_c=10e-15, bit_c=10e-15, decision_c=10e-15, io_c=20e-15, core_c=20e-15;
+    double track_held_c=1e-15, evaluate_held_c=.1e-15, dac_held_c=.1e-15, aggressor_held_c=.1e-15;
     // Set true only when supplying an external distributed RC network. The
     // endpoints remain DISTINCT and every route must be supplied by that network.
     bool external_routes = false;
@@ -94,6 +96,14 @@ struct requirements {
 inline constexpr device_parameters ihp130_profile2{};
 inline constexpr passive_parameters ihp130_passives{};
 inline constexpr corner_parameters nominal_corner{};
-inline constexpr layout_parameters schematic_layout{};
+inline constexpr layout_parameters qualification_layout{};
+// Ideal wiring for schematic export before physical extraction.
+inline constexpr layout_parameters schematic_layout{
+    .input_r=0, .held_r=0, .dac_r=0, .track_r=0, .evaluate_r=0,
+    .clear_r=0, .bit_r=0, .decision_r=0, .io_r=0, .core_r=0, .ground_r=0,
+    .input_c=0, .held_c=0, .dac_c=0, .track_c=0, .evaluate_c=0,
+    .clear_c=0, .bit_c=0, .decision_c=0, .io_c=0, .core_c=0,
+    .track_held_c=0, .evaluate_held_c=0, .dac_held_c=0, .aggressor_held_c=0,
+};
 
 } // namespace analog::adc_sar

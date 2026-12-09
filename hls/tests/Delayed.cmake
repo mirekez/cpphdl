@@ -451,7 +451,15 @@ endif()
 if(error MATCHES "Warning-(MULTIDRIVEN|LATCH)")
     message(FATAL_ERROR "Scheduled RTL must not introduce multiple drivers or latches:\n${error}")
 endif()
-execute_process(COMMAND "${MAKE}" -C "${WORK}/obj_dir" -f VDelayedModel.mk -j2 "CXX=${CXX}" "LINK=${CXX}"
+set(model_build_options)
+if(stem STREQUAL "DelayedMap" AND NOT SHARED_MEMORY)
+    # This correctness test builds a large generated model with unshared
+    # method bodies. Host optimization can dominate the build time.
+    list(APPEND model_build_options OPT_FAST=-O0)
+endif()
+message(STATUS "Building the Verilated ${top} model")
+execute_process(COMMAND "${MAKE}" -C "${WORK}/obj_dir" -f VDelayedModel.mk -j2
+    "CXX=${CXX}" "LINK=${CXX}" ${model_build_options}
     RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE error)
 file(WRITE "${WORK}/build.log" "${output}\n${error}")
 if(NOT result EQUAL 0)

@@ -13,6 +13,7 @@
 #include <iostream>
 #include <print>
 #include <string>
+#include <unistd.h>
 #include "../../examples/tools.h"
 
 using namespace cpphdl;
@@ -188,11 +189,13 @@ static bool run_clint_elf_verilator(bool debug)
         return false;
     }
 
-    std::string build_cmd = "cd " + shell_quote(runner.parent_path()) + " && " + shell_quote(runner) + " 1 >/dev/null";
-    if (!std::filesystem::exists(verilator_runner)
-        && (std::system(build_cmd.c_str()) != 0 || !std::filesystem::exists(verilator_runner))) {
-        std::print("failed to build Tribe Verilator runner: {}\n", verilator_runner.string());
-        return false;
+    // An interrupted linker can leave a model file without execute permission.
+    if (access(verilator_runner.c_str(), X_OK) != 0) {
+        const std::string build_cmd = "cd " + shell_quote(runner.parent_path()) + " && " + shell_quote(runner) + " 1 >/dev/null";
+        if (std::system(build_cmd.c_str()) != 0 || access(verilator_runner.c_str(), X_OK) != 0) {
+            std::print("failed to build Tribe Verilator runner: {}\n", verilator_runner.string());
+            return false;
+        }
     }
 
     std::string cmd;

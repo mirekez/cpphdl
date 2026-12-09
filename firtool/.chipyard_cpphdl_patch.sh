@@ -23,8 +23,13 @@ has_cpphdl_exporter() {
 }
 
 [[ -f "$chipyard_root/build.sbt" ]] || die "$chipyard_root is not a Chipyard checkout"
-[[ -f "$chipyard_patch" ]] || die "missing $chipyard_patch"
-[[ -f "$firrtl_patch" ]] || die "missing $firrtl_patch"
+for patch in "$chipyard_patch" "$firrtl_patch" \
+    "$script_dir/chipyard_cpphdl_options.patch" \
+    "$script_dir/chipyard_cpphdl_firtool_zlib.patch" \
+    "$script_dir/chipyard_cpphdl_graph_runtime.patch" \
+    "$script_dir/firrtl_cpphdl_real_params.patch"; do
+  [[ -f "$patch" ]] || die "missing $patch"
+done
 [[ "${CIRCT_CPPHDL_COMMIT:-$circt_commit}" == "$circt_commit" ]] ||
   die "CIRCT_CPPHDL_COMMIT must equal locked revision $circt_commit"
 python3 "$script_dir/check_versions.py" "$chipyard_root" --quiet

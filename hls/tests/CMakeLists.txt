@@ -292,7 +292,12 @@ function(add_delayed_test container)
             "-DTOOLCHAIN=${HLS_TOOLCHAIN}"
             "-DVERILATOR=${HLS_VERILATOR}" "-DMAKE=${HLS_MAKE}"
             "-DCXX=${CPPHDL_TEST_CXX}" -P "${CMAKE_SOURCE_DIR}/hls/tests/Delayed.cmake")
-        set_tests_properties(${name}_verilator PROPERTIES TIMEOUT 240)
+        if(container STREQUAL "Recursion" AND NOT shared_memory)
+            # The unshared recursive bodies generate a much larger RTL model.
+            set_tests_properties(${name}_verilator PROPERTIES TIMEOUT 600)
+        else()
+            set_tests_properties(${name}_verilator PROPERTIES TIMEOUT 240)
+        endif()
     endif()
 endfunction()
 add_delayed_test(Recursion)
@@ -492,21 +497,35 @@ if(HLS_VERILATOR)
     add_test(NAME hls_source_call_pipeline
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/SourceCallChecks.py"
             --cpphdl "$<TARGET_FILE:${CPPHDL_TEST_TARGET}>" --cxx "${CPPHDL_TEST_CXX}"
-            --verilator "${HLS_VERILATOR}" --work "${CMAKE_CURRENT_BINARY_DIR}/source-call-pipeline")
+            --verilator "${HLS_VERILATOR}" --replace-output --work "${CMAKE_CURRENT_BINARY_DIR}/source-call-pipeline")
     set_tests_properties(hls_source_call_pipeline PROPERTIES TIMEOUT 2400 LABELS "hls;openmp;retiming;memory")
     add_test(NAME hls_source_read_pipeline
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/SourceReadChecks.py"
             --cpphdl "$<TARGET_FILE:${CPPHDL_TEST_TARGET}>" --cxx "${CPPHDL_TEST_CXX}"
-            --verilator "${HLS_VERILATOR}" --work "${CMAKE_CURRENT_BINARY_DIR}/source-read-pipeline")
+            --verilator "${HLS_VERILATOR}" --replace-output --work "${CMAKE_CURRENT_BINARY_DIR}/source-read-pipeline")
     set_tests_properties(hls_source_read_pipeline PROPERTIES TIMEOUT 2400 LABELS "hls;openmp;retiming;memory")
     add_test(NAME hls_source_write_pipeline
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/SourceWriteChecks.py"
             --cpphdl "$<TARGET_FILE:${CPPHDL_TEST_TARGET}>" --cxx "${CPPHDL_TEST_CXX}"
-            --verilator "${HLS_VERILATOR}" --work "${CMAKE_CURRENT_BINARY_DIR}/source-write-pipeline")
+            --verilator "${HLS_VERILATOR}" --replace-output --work "${CMAKE_CURRENT_BINARY_DIR}/source-write-pipeline")
     set_tests_properties(hls_source_write_pipeline PROPERTIES TIMEOUT 2400 LABELS "hls;retiming;memory")
-    add_test(NAME hls_source_loop_pipeline
-        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/SourceLoopChecks.py"
-            --cpphdl "$<TARGET_FILE:${CPPHDL_TEST_TARGET}>" --cxx "${CPPHDL_TEST_CXX}"
-            --verilator "${HLS_VERILATOR}" --work "${CMAKE_CURRENT_BINARY_DIR}/source-loop-pipeline")
-    set_tests_properties(hls_source_loop_pipeline PROPERTIES TIMEOUT 2400 LABELS "hls;openmp;retiming;memory")
+    # Every case builds native, raw RTL, and mapped RTL models independently.
+    foreach(first RANGE 0 18 6)
+        math(EXPR last "${first} + 5")
+        set(name hls_source_loop_pipeline)
+        if(first GREATER 0)
+            string(APPEND name "_${first}_${last}")
+        endif()
+        set(cases)
+        foreach(case RANGE ${first} ${last})
+            list(APPEND cases ${case})
+        endforeach()
+        add_test(NAME ${name}
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/SourceLoopChecks.py"
+                --cpphdl "$<TARGET_FILE:${CPPHDL_TEST_TARGET}>" --cxx "${CPPHDL_TEST_CXX}"
+                --verilator "${HLS_VERILATOR}" --cases ${cases} --replace-output
+                --work "${CMAKE_CURRENT_BINARY_DIR}/source-loop-pipeline-${first}-${last}")
+        set_tests_properties(${name} PROPERTIES TIMEOUT 2400 PROCESSORS 2
+            LABELS "hls;openmp;retiming;memory")
+    endforeach()
 endif()
