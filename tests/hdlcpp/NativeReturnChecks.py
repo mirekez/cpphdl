@@ -146,10 +146,14 @@ int main() {
         model.address[0]=i;model.data[0]=1000+i;model.write[0]=1;
         model.clk[0]=0;model.step();model.clk[0]=1;model.step();
     }
+    for(unsigned invalid: {4u,128u,255u}) {
+        model.address[0]=invalid;model.data[0]=2000;model.write[0]=1;
+        model.clk[0]=0;model.step();model.clk[0]=1;model.step();
+    }
     model.write[0]=0;
-    for(unsigned repetition=0;repetition<4;++repetition) for(unsigned a: {0u,1u,2u,3u,4u,255u}) {
+    for(unsigned repetition=0;repetition<4;++repetition) for(unsigned a: {0u,1u,2u,3u,4u,5u,128u,255u}) {
         model.address[0]=a;model.clk[0]=0;model.step();
-        auto expected=a==0?99u:a==255?77u:999u+a;
+        auto expected=a==0?99u:a==255?77u:a<=4?999u+a:0u;
         if(model.result[0]!=expected) throw std::runtime_error("early-return memory guard mismatch");
     }
 }

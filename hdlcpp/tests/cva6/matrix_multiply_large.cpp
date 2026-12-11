@@ -6,7 +6,7 @@ extern "C" void printstr(const char *text);
 #define MATRIX_SIZE 32
 #endif
 #ifndef MATRIX_REPEATS
-#define MATRIX_REPEATS 1
+#define MATRIX_REPEATS 5
 #endif
 
 static_assert(MATRIX_SIZE > 0 && MATRIX_SIZE <= 128);

@@ -10,12 +10,12 @@ to `b91c90914c19f114d35c8f6b73408eb241ed847c`. The upstream `smart_run` SoC hold
 hart 1 in reset. The RTL contains two cores, and one runs the workload in both
 flows.
 
-The workload is the unchanged `../cva6/matrix_multiply_large.cpp`, compiled for
-RV64 with `MATRIX_SIZE=32` and `MATRIX_REPEATS=1`. Every simulator loads the same
+The workload is the shared `../cva6/matrix_multiply_large.cpp`, compiled for
+RV64 with `MATRIX_SIZE=32` and `MATRIX_REPEATS=5`. Every simulator loads the same
 image. A successful run prints the expected checksum.
 
 ```
-CVA6_MMUL size=32 repeats=1 macs=32768 checksum=0xd687fdc5
+CVA6_MMUL size=32 repeats=5 macs=163840 checksum=0xe33a45c5
 ```
 
 Build `cpphdl` and set up the repository's pinned Slang checkout before running
@@ -38,16 +38,22 @@ Run the benchmark from this directory.
 ```
 
 The preparation script clones the pinned upstream source into `./openc910`
-and builds the bare-metal image. `.compare.sh` builds and runs both Verilator
-models, converts the RTL with HDLCPP, and builds and runs both native graph
-models. The results are saved to `build/comparison.tsv`. Individual
+and builds the bare-metal image. `.compare.sh` refreshes the image when the
+workload source changes, builds and runs both Verilator models, converts the
+RTL with HDLCPP, and builds and runs both native graph models. The results are
+saved to `build/comparison.tsv`. Individual
 `.build_*` and `.run_*` scripts can also run each stage, including the separate
 default C++HDL and optimize-combs backends. For individual runs, establish the
 validation trace with `.run_openc910_verilator.sh` first and run
 `.build_openc910_hdlcpp.sh` before building the C++HDL models.
 
+Run `./.compare-8threads.sh` for the eight-thread pair. It prepares the workload
+as needed, saves `build/comparison-8threads.tsv`, and uses the eight-thread
+Verilator retirement trace for validation. The separate `-8threads` build and
+run scripts use the same reference.
+
 Native graph builds use delta memoization to skip chunks whose dependencies
-stay unchanged. The four-thread model tracks RAM writes and invalidates cached
+stay unchanged. The multithreaded models track RAM writes and invalidate cached
 reads when RAM contents change. Its partitioner gives hart 1 a lower weight
 because the benchmark holds it in reset.
 Use `OPENC910_MEMOIZE_DELTAS=0 ./.compare.sh` for uncached baseline timings.
@@ -66,9 +72,9 @@ after successful validation.
 
 Native lowering uses a precompiled-header cache assembled one dependency level
 at a time, then releases it after serializing the hardware graph. This bounds
-Clang's parsing memory and frees temporary space for native compilation. Both
+Clang's parsing memory and frees temporary space for native compilation. All
 thread counts share the checked hardware graph and use C++HDL's standard emitter
-to generate their respective schedules. The four-thread build enables
+to generate their respective schedules. The multithreaded builds enable
 `FIX_SYNCHRO_STALLING_LOCK` for the native executor's libstdc++ wakeup workaround.
 The first native build includes header
 preparation and frontend lowering in its build time; later native builds reuse
@@ -83,8 +89,8 @@ when present and look for Verilator on `PATH` or in that Conda environment. The 
 checks `PATH` for `riscv64-unknown-elf-`, `riscv64-linux-gnu-` and
 `riscv32-unknown-elf-`, then checks `~/riscv/bin` for the bare-metal toolchains.
 Set `CPPHDL_CXX`, `CPPHDL`, `HDLCPP`, `VERILATOR` or `OPENC910_CROSS` to
-override discovery. Set `OPENC910_CPU` or `OPENC910_CPUS4` to override the
-default affinity. The default selects up to one or four CPUs from the current
+override discovery. Set `OPENC910_CPU`, `OPENC910_CPUS4`, or `OPENC910_CPUS8` to
+override affinity. The default selects up to one, four, or eight CPUs from the current
 process's affinity mask and prefers distinct physical cores.
 
 The original testbench is copied with retirement observation ports and explicit

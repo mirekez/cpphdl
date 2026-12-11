@@ -10,7 +10,7 @@ Run from this directory on Linux:
 workload, converts the RTL with HDLCPP, and builds the one- and four-thread
 Verilator and C++HDL native graph simulators. Run `./.compare.sh` to execute
 the benchmark and compare the results. The benchmark uses `cv32a6_imac_sv32`
-and one 32×32 integer matrix multiply (32,768 MACs).
+and five 32×32 integer matrix multiplies (163,840 MACs).
 
 ## Prerequisites
 
@@ -43,7 +43,7 @@ upstream Makefile.
 | `CPPHDL` | `build/Release/cpphdl`, `build/cpphdl`, or `PATH` |
 | `CPPHDL_CXX` | `clang++` on `PATH`, with a fallback to the project's `.conda/bin` |
 | `VERILATOR` | Verilator 5.050 on `PATH`, in the project's `.conda/bin`, or built under the work root |
-| `CVA6_CPU`, `CVA6_CPUS4` | First one or up to four CPUs allowed by the caller's CPU affinity |
+| `CVA6_CPU`, `CVA6_CPUS4`, `CVA6_CPUS8` | First one, four, or eight CPUs allowed by the caller's CPU affinity |
 
 A cross-compiler prefix can be a name on `PATH` or an absolute path such as
 `/opt/riscv/bin/riscv64-unknown-elf-`. The compiler must support
@@ -67,7 +67,9 @@ Use the same overrides for each command.
 Both `./.build_all.sh` and `./.compare.sh` accept `--all` to add C++HDL with
 `--optimize-combs` and default C++HDL. `--rebuild` regenerates the conversion
 and starts with empty simulator object caches. Compiler jobs are serial.
-The four-thread mode selection applies to simulation.
+Run `./.compare-8threads.sh` to build and compare the eight-thread simulators,
+or `./.build_all.sh --8threads` to build them. The comparison saves
+`comparison-8threads.tsv` and uses the eight-thread Verilator retirement trace.
 
 ## Reading the results
 
@@ -78,7 +80,7 @@ Cached builds retain their recorded times, and a resumed build reports the
 time of the successful attempt.
 
 The host timing patch measures the work loop after reset and ELF loading.
-Both simulators use the same ELF and must return checksum `0xd687fdc5`.
+Both simulators use the same ELF and must return checksum `0xe33a45c5`.
 The Verilator run establishes the cycle count and ordered integer commit trace,
 so a different supported compiler can produce a different instruction stream.
 Each C++HDL validation run must match Verilator's cycle count, PCs, instruction

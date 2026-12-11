@@ -3,28 +3,31 @@ set -euo pipefail
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 source "$SCRIPT_DIR/build.sh"
 
-all=0
+all=0 eight=0
 export CVA6_REBUILD=0
 for argument; do
     case "$argument" in
         --help)
-            echo 'Usage: .build_all.sh [--all] [--rebuild]'
+            echo 'Usage: .build_all.sh [--all | --8threads] [--rebuild]'
             echo 'Build the CVA6 workload, HDLCPP conversion, and one- and four-thread simulators.'
             echo '--all also builds optimize-combs and default C++HDL.'
+            echo '--8threads builds the eight-thread simulators.'
             echo '--rebuild rebuilds the conversion and simulators and discards partial backend objects.'
             exit 0 ;;
         --all) all=1 ;;
+        --8threads) eight=1 ;;
         --rebuild) CVA6_REBUILD=1 ;;
-        *) echo 'Usage: .build_all.sh [--all] [--rebuild]' >&2; exit 2 ;;
+        *) echo 'Usage: .build_all.sh [--all | --8threads] [--rebuild]' >&2; exit 2 ;;
     esac
 done
 
+((!all || !eight)) || die '--all and --8threads cannot be combined'
 initialize
 exec 9> "$ROOT/.lock"
 flock -n 9 || die "another CVA6 build/run owns $ROOT"
-prepare
+mapfile -t modes < <(simulator_backends "$all" "$eight")
+prepare "${modes[0]}"
 build_model hdlcpp
-mapfile -t modes < <(simulator_backends "$all")
-for mode in "${modes[@]}"; do
-    if [[ "$mode" != verilator ]]; then build_model "$mode"; fi
+for mode in "${modes[@]:1}"; do
+    build_model "$mode"
 done

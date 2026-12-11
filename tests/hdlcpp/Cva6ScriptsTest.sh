@@ -48,10 +48,14 @@ EOF
     [[ $(find_benchmark_verilator) == "$TEST_ROOT/current-bin/verilator" ]]
 )
 (
-    unset CVA6_CPU CVA6_CPUS4
+    unset CVA6_CPU CVA6_CPUS4 CVA6_CPUS8
     first_cpu=$(simulation_affinity verilator)
     [[ $(taskset -c "$first_cpu" awk '/^Cpus_allowed_list:/ {print $2}' /proc/self/status) == "$first_cpu" ]]
+    [[ $(simulation_affinity verilator-8threads) == "$(simulation_affinity cpphdl-native-graph-8threads)" ]]
+    CVA6_CPUS8=$first_cpu
+    [[ $(simulation_affinity cpphdl-native-graph-8threads) == "$first_cpu" ]]
 )
+[[ $(simulator_backends 0 1) == $'verilator-8threads\ncpphdl-native-graph-8threads' ]]
 (
     before=$(compilation_inputs | sha256sum)
     run_model() { echo 'changed validation'; }
@@ -67,12 +71,14 @@ fi
 [[ $(cat "$TEST_ROOT/buffer.log") == $'stdout\nstderr' ]]
 if buffer_output printf test > /dev/full 2>/dev/null; then exit 1; fi
 cat > "$TEST_ROOT/run.log" <<'EOF'
-CVA6_MMUL size=32 repeats=1 macs=32768 checksum=0xd687fdc5
+CVA6_MMUL size=32 repeats=5 macs=163840 checksum=0xe33a45c5
 PASSED
 CVA6_BENCH reset_cycles=10 work_cycles=396768 total_cycles=396778 work_seconds=1.25
 matrix.riscv *** SUCCESS *** (tohost = 0) after 396778 cycles
 EOF
 [[ $(check_run verilator "$TEST_ROOT/run.log") == "1.25 396778" ]]
+sed 's/repeats=5/repeats=1/' "$TEST_ROOT/run.log" > "$TEST_ROOT/stale.log"
+if check_run verilator "$TEST_ROOT/stale.log" >/dev/null; then exit 1; fi
 if check_run cpphdl-native-graph "$TEST_ROOT/run.log" >/dev/null; then exit 1; fi
 echo 'CVA6_GRAPH_EDGES total_cycles=396778' >> "$TEST_ROOT/run.log"
 check_run cpphdl-native-graph "$TEST_ROOT/run.log" >/dev/null
@@ -85,6 +91,8 @@ gawk 'BEGIN { for (record=1;record<=297074;record++) printf "CPPCOMMIT cycle=%d 
 normalize_commits verilator "$TEST_ROOT/reference.log" > "$TEST_ROOT/reference"
 normalize_commits verilator-4threads "$TEST_ROOT/reference.log" > "$TEST_ROOT/reference4"
 cmp "$TEST_ROOT/reference" "$TEST_ROOT/reference4"
+normalize_commits verilator-8threads "$TEST_ROOT/reference.log" > "$TEST_ROOT/reference8"
+cmp "$TEST_ROOT/reference" "$TEST_ROOT/reference8"
 normalize_commits cpphdl "$TEST_ROOT/candidate.log" > "$TEST_ROOT/candidate"
 cmp "$TEST_ROOT/reference" "$TEST_ROOT/candidate"
 sed '1s/trap=0/trap=1/' "$TEST_ROOT/candidate.log" > "$TEST_ROOT/bad.log"

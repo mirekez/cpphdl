@@ -110,7 +110,9 @@ int main(){
   g.step();++counter;
   if(g.counter[0]!=counter||g.lag[0]!=counter-1||g.held[0]!=777||g.bank!=bank)return 10;
 #ifdef CPPHDL_TEST_SCALAR
-  if(idle>=2 && std::count(g.__cpphdl_prepared_state.begin(),g.__cpphdl_prepared_state.end(),true)!=2)return 12;
+  // Only the counter's ordered writers need transaction preparation. The
+  // lag and held words publish from cached values when their payload changes.
+  if(idle>=2 && std::count(g.__cpphdl_prepared_state.begin(),g.__cpphdl_prepared_state.end(),true)!=1)return 12;
 #endif
  }
 #ifdef CPPHDL_TEST_SCALAR
@@ -140,7 +142,7 @@ int main(){
     scalar.mkdir()
     run([w/'emit', scalar/'model.h', 'scalar'])
     generated = (scalar/'model.h').read_text()
-    if any(marker not in generated for marker in ('__cpphdl_prepare_state_1', '__cpphdl_prepared_state')):
+    if any(marker not in generated for marker in ('__cpphdl_prepare_state_0', '__cpphdl_prepared_state', '__cpphdl_state_payload_dirty_')):
         raise RuntimeError('Test did not exercise split and cached scalar state updates')
     (scalar/'run.cpp').write_text((w/'run.cpp').read_text())
     run([*flags, '-DCPPHDL_TEST_SCALAR', scalar/'run.cpp',

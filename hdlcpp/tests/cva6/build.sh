@@ -7,7 +7,7 @@ CVA6_REVISION=9c2cf60a83a0a6a7fc5dcd973a5a5f6c0f42cb75
 CVA6_URL=https://github.com/openhwfoundation/cva6.git
 VERILATOR_VERSION=5.050
 VERILATOR_REVISION=848d926ebd4addacacd294dc84e35d9d4ae8078c
-MAX_CYCLES=2000000
+MAX_CYCLES=10000000
 # Use the host compiler's runtimes even when the system libraries are older.
 HOST_RUNTIME_FLAGS=(-static-libstdc++ -static-libgcc)
 
@@ -203,12 +203,12 @@ compilation_inputs() {
 fingerprint() {
     local mode=$1 runtime
     case "$mode" in
-        verilator|verilator-4threads)
+        verilator|verilator-4threads|verilator-8threads)
             [[ -n "$CXX" ]] || die 'install clang++ or set CPPHDL_CXX'
             runtime=$(verilator_runtime) || return
             ;;
         hdlcpp) [[ -n "$HDLCPP" ]] || die 'build hdlcpp or set HDLCPP' ;;
-        cpphdl|cpphdl-optimize-combs|cpphdl-native-graph|cpphdl-native-graph-4threads)
+        cpphdl|cpphdl-optimize-combs|cpphdl-native-graph|cpphdl-native-graph-4threads|cpphdl-native-graph-8threads)
             [[ -n "$CXX" && -n "$CPPHDL" ]] || die 'build cpphdl and install clang++, or set CPPHDL and CPPHDL_CXX'
             ;;
         *) die "unknown backend $mode" ;;
@@ -266,7 +266,7 @@ prepare_elf() {
         return
     fi
     mkdir -p "$ROOT/elf"
-    "$cxx" "${flags[@]}" "${includes[@]}" -fno-exceptions -fno-rtti -DMATRIX_SIZE=32 -DMATRIX_REPEATS=1 -c "$SCRIPT_DIR/matrix_multiply_large.cpp" -o "$ROOT/elf/matrix.o"
+    "$cxx" "${flags[@]}" "${includes[@]}" -fno-exceptions -fno-rtti -c "$SCRIPT_DIR/matrix_multiply_large.cpp" -o "$ROOT/elf/matrix.o"
     "$cc" "${flags[@]}" "${includes[@]}" -c "$SCRIPT_DIR/matrix_runtime.c" -o "$ROOT/elf/runtime.o"
     "$cc" "${flags[@]}" "${includes[@]}" -c "$common/crt.S" -o "$ROOT/elf/crt.o"
     # The RV32IMAC workload and its startup code link without a compiler runtime.
@@ -279,18 +279,25 @@ prepare_elf() {
 prepare() {
     checkout_source
     prepare_elf
-    build_model verilator
+    build_model "${1:-verilator}"
 }
 
 simulator_backends() {
-    local all=$1
+    local all=$1 eight=${2:-0}
+    if ((eight)); then
+        printf '%s\n' verilator-8threads cpphdl-native-graph-8threads
+        return
+    fi
     printf '%s\n' verilator verilator-4threads cpphdl-native-graph cpphdl-native-graph-4threads
     if ((all)); then printf '%s\n' cpphdl-optimize-combs cpphdl; fi
 }
 
 verilator_model() {
     local mode=$1 output=$2 threads=1 runtime
-    if [[ "$mode" == verilator-4threads ]]; then threads=4; fi
+    case "$mode" in
+        verilator-4threads) threads=4 ;;
+        verilator-8threads) threads=8 ;;
+    esac
     runtime=$(verilator_runtime)
     patch --output="$output/ariane_tb.cpp" "$SOURCE/corev_apu/tb/ariane_tb.cpp" "$SCRIPT_DIR/ariane-benchmark.patch"
     # Use upstream's RTL source list and flags. Without Spike tandem, only
@@ -358,9 +365,10 @@ build_model() {
         [[ ! -e "$output" ]] || rm -r -- "$output"
         mkdir -p "$output"
         case "$mode" in
-            verilator|verilator-4threads) verilator_model "$mode" "$output" ;;
+            verilator|verilator-4threads|verilator-8threads) verilator_model "$mode" "$output" ;;
             cpphdl-native-graph) stage "build-$mode" bash "$SCRIPT_DIR/build.sh" native "$output" 1 ;;
             cpphdl-native-graph-4threads) stage "build-$mode" bash "$SCRIPT_DIR/build.sh" native "$output" 4 ;;
+            cpphdl-native-graph-8threads) stage "build-$mode" bash "$SCRIPT_DIR/build.sh" native "$output" 8 ;;
             cpphdl|cpphdl-optimize-combs) stage "build-$mode" bash "$SCRIPT_DIR/build.sh" cpp "$mode" "$signature" ;;
             *) die "unknown build $mode" ;;
         esac
@@ -569,7 +577,7 @@ buffer_output() {
 check_run() {
     local mode=$1 log=$2
     gawk -v mode="$mode" '
-        /^CVA6_MMUL / { workload++; if ($0!="CVA6_MMUL size=32 repeats=1 macs=32768 checksum=0xd687fdc5") bad=1 }
+        /^CVA6_MMUL / { workload++; if ($0!="CVA6_MMUL size=32 repeats=5 macs=163840 checksum=0xe33a45c5") bad=1 }
         /^PASSED\r?$/ { passed++ }
         /\*\*\* SUCCESS \*\*\*/ {
             success++
@@ -624,10 +632,10 @@ ready() {
 
 simulation_affinity() {
     local mode=$1 limit=1 override=${CVA6_CPU:-}
-    if [[ "$mode" == *4threads ]]; then
-        limit=4
-        override=${CVA6_CPUS4:-}
-    fi
+    case "$mode" in
+        *-4threads) limit=4; override=${CVA6_CPUS4:-} ;;
+        *-8threads) limit=8; override=${CVA6_CPUS8:-} ;;
+    esac
     if [[ -n "$override" ]]; then
         printf '%s\n' "$override"
         return
@@ -669,23 +677,28 @@ run_stats() {
 
 run_model() {
     local mode=$1 seconds cycles commits stats baseline
+    local reference_mode=verilator reference="$ROOT/reference"
+    if [[ "$mode" == *-8threads ]]; then
+        reference_mode=verilator-8threads
+        reference="$ROOT/reference-8threads"
+    fi
     require_source
     if [[ "$mode" != verilator* ]]; then ready hdlcpp; fi
     ready "$mode"
     [[ -f "$ROOT/stamps/elf" ]] && tail -n +2 "$ROOT/stamps/elf" | sha256sum --check --status ||
         die 'matmul ELF missing or changed; run .build_cva6.sh'
-    if [[ "$mode" == verilator ]]; then
-        stage run-verilator bash "$SCRIPT_DIR/build.sh" simulate verilator timed
-        stats=$(run_stats verilator run-verilator)
+    if [[ "$mode" == "$reference_mode" ]]; then
+        stage "run-$mode" bash "$SCRIPT_DIR/build.sh" simulate "$mode" timed
+        stats=$(run_stats "$mode" "run-$mode")
         read -r seconds cycles <<< "$stats"
-        normalize_commits verilator "$ROOT/runs/verilator/timed/trace_rvfi_hart_00.dasm" > "$ROOT/reference.commits" || die 'Verilator commit trace is incomplete or malformed'
-        printf '%s\n' "$cycles" > "$ROOT/reference.cycles"
-        sha256sum "$ELF" "$ROOT/verilator/Variane_testharness" "$ROOT/reference.commits" "$ROOT/reference.cycles" > "$ROOT/reference.sha256"
+        normalize_commits "$mode" "$ROOT/runs/$mode/timed/trace_rvfi_hart_00.dasm" > "$reference.commits" || die 'Verilator commit trace is incomplete or malformed'
+        printf '%s\n' "$cycles" > "$reference.cycles"
+        sha256sum "$ELF" "$ROOT/$mode/Variane_testharness" "$reference.commits" "$reference.cycles" > "$reference.sha256"
     else
-        ready verilator
-        if [[ ! -f "$ROOT/reference.sha256" ]] || ! sha256sum --check --status "$ROOT/reference.sha256"; then run_model verilator; fi
-        baseline=$(<"$ROOT/reference.cycles")
-        if [[ "$mode" == verilator-4threads ]]; then
+        ready "$reference_mode"
+        if [[ ! -f "$reference.sha256" ]] || ! sha256sum --check --status "$reference.sha256"; then run_model "$reference_mode"; fi
+        baseline=$(<"$reference.cycles")
+        if [[ "$mode" == verilator* ]]; then
             stage "run-$mode" bash "$SCRIPT_DIR/build.sh" simulate "$mode" timed "$baseline"
             normalize_commits "$mode" "$ROOT/runs/$mode/timed/trace_rvfi_hart_00.dasm" > "$ROOT/candidate.commits" || die "$mode commit trace is incomplete or malformed"
         else
@@ -695,9 +708,9 @@ run_model() {
             [[ "$cycles" == "$baseline" ]] || die "$mode validation took $cycles cycles, Verilator took $baseline"
             normalize_commits "$mode" "$ROOT/logs/validate-$mode.log" > "$ROOT/candidate.commits" || die "$mode commit log is incomplete or malformed"
         fi
-        cmp "$ROOT/reference.commits" "$ROOT/candidate.commits" || die "$mode integer commit mismatch"
+        cmp "$reference.commits" "$ROOT/candidate.commits" || die "$mode integer commit mismatch"
         rm -- "$ROOT/candidate.commits"
-        if [[ "$mode" != verilator-4threads ]]; then
+        if [[ "$mode" != verilator* ]]; then
             rm -- "$ROOT/logs/validate-$mode.log"
             stage "run-$mode" bash "$SCRIPT_DIR/build.sh" simulate "$mode" timed "$baseline"
         fi
@@ -705,7 +718,7 @@ run_model() {
         read -r seconds cycles <<< "$stats"
         [[ "$cycles" == "$baseline" ]] || die "$mode took $cycles cycles, Verilator took $baseline"
     fi
-    commits=$(wc -l < "$ROOT/reference.commits")
+    commits=$(wc -l < "$reference.commits")
     find "$ROOT/runs/$mode" -type f \( -name '*.dasm' -o -name '*.traces' \) -delete
     printf '%-36s %12.6f s  %d cycles  %d commits  PASS\n' "$mode" "$seconds" "$cycles" "$commits" | tee "$ROOT/runs/$mode/result.txt"
 }
@@ -713,10 +726,10 @@ run_model() {
 main() {
     local action=${1:-help}; shift || true
     if [[ " $* " == *' --help '* || "$action" == help ]]; then
-        echo 'Fixed CVA6 cv32a6_imac_sv32, 32x32 matmul, one repeat.'
+        echo 'Fixed CVA6 cv32a6_imac_sv32, 32x32 matmul, five repeats.'
         echo 'Use .build_all.sh to compile the simulators and .compare.sh to run the comparison.'
         echo 'Overrides: CVA6_SRC, CVA6_WORK_ROOT, RISCV, CVA6_CROSS_COMPILE, SPIKE_INSTALL_DIR.'
-        echo 'Tools: HDLCPP, CPPHDL, CPPHDL_CXX, VERILATOR. Optional affinity: CVA6_CPU, CVA6_CPUS4.'
+        echo 'Tools: HDLCPP, CPPHDL, CPPHDL_CXX, VERILATOR. Optional affinity: CVA6_CPU, CVA6_CPUS4, CVA6_CPUS8.'
         return
     fi
     initialize

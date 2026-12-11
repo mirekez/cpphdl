@@ -140,7 +140,9 @@ prepare() {
         "${HOST_RUNTIME_FLAGS[@]}" -o "$ROOT/tools/available-space"
     local flags=(-O2 -march=rv64imac_zicsr_zifencei -mabi=lp64 -mcmodel=medany -msmall-data-limit=0
         -ffreestanding -fno-builtin -fno-pie -fno-stack-protector)
-    "${CROSS}g++" "${flags[@]}" -fno-exceptions -fno-rtti -DMATRIX_SIZE=32 -DMATRIX_REPEATS=1 -c "$SCRIPT_DIR/../cva6/matrix_multiply_large.cpp" -o "$ROOT/elf/matrix.o"
+    local matrix_source="$SCRIPT_DIR/../cva6/matrix_multiply_large.cpp" source_checksum
+    source_checksum=$(sha256sum "$matrix_source")
+    "${CROSS}g++" "${flags[@]}" -fno-exceptions -fno-rtti -c "$matrix_source" -o "$ROOT/elf/matrix.o"
     "${CROSS}gcc" "${flags[@]}" -c "$SCRIPT_DIR/runtime.c" -o "$ROOT/elf/runtime.o"
     "${CROSS}gcc" "${flags[@]}" -c "$SCRIPT_DIR/start.S" -o "$ROOT/elf/start.o"
     "${CROSS}gcc" "${flags[@]}" -nostdlib -static -no-pie -Wl,--no-relax,--build-id=none \
@@ -154,7 +156,10 @@ prepare() {
             for(byte=0;byte<4;byte++) printf "%s",(word*4+byte<count ? bytes[word*4+byte] : "00") > file;
             print "" > file;
         }}'
-    sha256sum "$ROOT/elf/matrix.elf" "$ROOT/elf/matrix.bin" "$ROOT/elf/inst.pat" "$ROOT/elf/data.pat" > "$ROOT/elf/image.sha256"
+    {
+        printf '%s\n' "$source_checksum"
+        sha256sum "$ROOT/elf/matrix.elf" "$ROOT/elf/matrix.bin" "$ROOT/elf/inst.pat" "$ROOT/elf/data.pat"
+    } > "$ROOT/elf/image.sha256"
     rm -- "$ROOT/elf/"*.o
     # Expose observation ports. Initialize the host-only watchdog: the upstream
     # bench relies on randomized initial state, and otherwise fails at cycle 1
@@ -185,8 +190,16 @@ prepare() {
     printf 'Prepared OpenC910 workload and testbench in %s\n' "$ROOT"
 }
 
+simulation_threads() {
+    case "$1" in
+        *-4threads) printf '%s\n' 4 ;;
+        *-8threads) printf '%s\n' 8 ;;
+        *) printf '%s\n' 1 ;;
+    esac
+}
+
 verilator_build() {
-    local mode=$1 threads=1 output="$ROOT/$1"
+    local mode=$1 threads output="$ROOT/$1"
     local simulator compiler
     if [[ -n ${VERILATOR:-} ]]; then
         simulator=$(tool "$VERILATOR")
@@ -194,7 +207,7 @@ verilator_build() {
         simulator=$(tool verilator "$REPO/.conda/bin/verilator")
     fi
     compiler=$(host_cxx)
-    [[ "$mode" != *4threads ]] || threads=4
+    threads=$(simulation_threads "$mode")
     mkdir -p "$output"
     # smart.fl uses paths relative to a child of smart_run.
     cd "$SOURCE/smart_run/logical"
@@ -293,7 +306,7 @@ native_frontend() {
     [[ ! -e "$output" ]] || rm -r -- "$output"
     mkdir -p "$output"
     # Thread partitioning belongs to the standard graph emitter. Lower the same
-    # C++ hierarchy once for both thread counts, retaining its RAMs and operators.
+    # C++ hierarchy once for all thread counts, retaining its RAMs and operators.
     CPPHDL_GRAPH_PROGRESS=1 "$cpphdl" --lower-cpp-graph "$SCRIPT_DIR/native_graph_top.cpp" \
         "$output/model.graph" elaboration_root --final-native -- -std=c++23 \
         -I"$REPO/include" -DSYNTHESIS -w -I"$ROOT/ordinary" \
@@ -308,17 +321,20 @@ native_frontend() {
 }
 
 native_build() {
-    local mode=$1 threads=1 output="$ROOT/$1" part
+    local mode=$1 threads output="$ROOT/$1" part
     local CXX cpphdl
     CXX=$(host_cxx)
     cpphdl=$(cpphdl_tool)
-    [[ "$mode" == cpphdl-native-graph || "$mode" == cpphdl-native-graph-4threads ]] || die 'invalid native backend'
-    [[ "$mode" != *4threads ]] || threads=4
+    case "$mode" in
+        cpphdl-native-graph|cpphdl-native-graph-4threads|cpphdl-native-graph-8threads) ;;
+        *) die 'invalid native backend' ;;
+    esac
+    threads=$(simulation_threads "$mode")
     native_frontend
     mkdir -p "$output"
     [[ ! -e "$output/graph" ]] || rm -r -- "$output/graph"
     mkdir -p "$output/graph"
-    # Both native builds use the standard graph emitter. They share the
+    # The native builds use the standard graph emitter. They share the
     # serialized frontend graph and generate separate worker schedules.
     local split_chunks=64 emitter_flags=()
     if [[ ${OPENC910_MEMOIZE_DELTAS:-1} == 0 ]]; then
@@ -398,8 +414,10 @@ build_model() {
     rm -f -- "$ROOT/stamps/$mode" "$ROOT/stamps/$mode.time"
     case "$mode" in
         hdlcpp) stage conversion bash "$SCRIPT_DIR/convert.sh" ;;
-        verilator|verilator-4threads) stage "build-$mode" bash "$SCRIPT_DIR/build.sh" verilate "$mode" ;;
-        cpphdl-native-graph|cpphdl-native-graph-4threads) stage "build-$mode" bash "$SCRIPT_DIR/build.sh" native "$mode" ;;
+        verilator|verilator-4threads|verilator-8threads)
+            stage "build-$mode" bash "$SCRIPT_DIR/build.sh" verilate "$mode" ;;
+        cpphdl-native-graph|cpphdl-native-graph-4threads|cpphdl-native-graph-8threads)
+            stage "build-$mode" bash "$SCRIPT_DIR/build.sh" native "$mode" ;;
         cpphdl|cpphdl-optimize-combs) stage "build-$mode" bash "$SCRIPT_DIR/build.sh" cpp "$mode" ;;
         *) die "unknown backend $mode" ;;
     esac
@@ -415,11 +433,13 @@ build_model() {
 }
 
 simulate() {
-    local mode=$1 phase=$2 affinity=${OPENC910_CPU:-} threads=1
-    if [[ "$mode" == *4threads ]]; then
-        affinity=${OPENC910_CPUS4:-}
-        threads=4
-    fi
+    local mode=$1 phase=$2 affinity threads
+    threads=$(simulation_threads "$mode")
+    case "$threads" in
+        1) affinity=${OPENC910_CPU:-} ;;
+        4) affinity=${OPENC910_CPUS4:-} ;;
+        8) affinity=${OPENC910_CPUS8:-} ;;
+    esac
     if [[ -z "$affinity" ]]; then
         local allowed cpu siblings
         local -a cpus=() physical=() shared=()
@@ -462,12 +482,21 @@ simulate() {
     fi
 }
 
+workload_ready() {
+    grep -Fxq "$(sha256sum "$SCRIPT_DIR/../cva6/matrix_multiply_large.cpp")" "$ROOT/elf/image.sha256" &&
+        sha256sum --check --status "$ROOT/elf/image.sha256"
+}
+
 run_model() {
     local mode=$1 label phase validation timed
-    local checksum='CVA6_MMUL size=32 repeats=1 macs=32768 checksum=0xd687fdc5'
-    sha256sum --check --status "$ROOT/stamps/$mode" "$ROOT/elf/image.sha256"
-    if [[ "$mode" != verilator ]]; then
-        sha256sum --check --status "$ROOT/runs/verilator/reference.sha256" || die 'rerun original Verilator to establish a current reference'
+    local reference_mode=verilator
+    if [[ "$mode" == *-8threads ]]; then reference_mode=verilator-8threads; fi
+    local reference="$ROOT/runs/$reference_mode"
+    local checksum='CVA6_MMUL size=32 repeats=5 macs=163840 checksum=0xe33a45c5'
+    workload_ready || die 'workload source or image changed; run .build_openc910.sh'
+    sha256sum --check --status "$ROOT/stamps/$mode"
+    if [[ "$mode" != "$reference_mode" ]]; then
+        sha256sum --check --status "$reference/reference.sha256" || die "rerun $reference_mode to establish a current reference"
     fi
     for phase in validation timed; do
         label="run-$mode"
@@ -482,15 +511,15 @@ run_model() {
     timed=$(sed -n 's/^OPENC910_BENCH \(total_cycles=[0-9]* commits=[0-9]*\) work_seconds=.*/\1/p' "$ROOT/logs/run-$mode.log")
     [[ -n "$validation" && "$validation" == "$timed" ]] || die 'traced and timed runs disagree'
     [[ -s "$ROOT/runs/$mode/validation/retire.log" ]] || die 'missing retirement trace'
-    if [[ "$mode" != verilator ]]; then
-        cmp "$ROOT/runs/verilator/validation/retire.log" "$ROOT/runs/$mode/validation/retire.log" || die 'retirement stream differs from original Verilator'
-        [[ "$timed" == "$(cat "$ROOT/runs/verilator/work.txt")" ]] || die 'cycle or commit count differs from original Verilator'
+    if [[ "$mode" != "$reference_mode" ]]; then
+        cmp "$reference/validation/retire.log" "$ROOT/runs/$mode/validation/retire.log" || die "retirement stream differs from $reference_mode"
+        [[ "$timed" == "$(cat "$reference/work.txt")" ]] || die "cycle or commit count differs from $reference_mode"
     fi
     printf '%s\n' "$timed" > "$ROOT/runs/$mode/work.txt"
-    if [[ "$mode" == verilator ]]; then
-        sha256sum "$ROOT/verilator/Vtop" "$ROOT/elf/matrix.elf" "$ROOT/elf/matrix.bin" \
-            "$ROOT/elf/inst.pat" "$ROOT/elf/data.pat" "$ROOT/runs/verilator/validation/retire.log" \
-            "$ROOT/runs/verilator/work.txt" > "$ROOT/runs/verilator/reference.sha256"
+    if [[ "$mode" == "$reference_mode" ]]; then
+        sha256sum "$ROOT/$mode/Vtop" "$ROOT/elf/matrix.elf" "$ROOT/elf/matrix.bin" \
+            "$ROOT/elf/inst.pat" "$ROOT/elf/data.pat" "$reference/validation/retire.log" \
+            "$reference/work.txt" > "$reference/reference.sha256"
     fi
     if [[ "$mode" == verilator* ]]; then
         find "$ROOT/$mode" -mindepth 1 -maxdepth 1 ! -name Vtop -exec rm -r -- {} +
@@ -501,8 +530,9 @@ run_model() {
 main() {
     local action=${1:-help}; shift || true
     if [[ "$action" == help || " $* " == *' --help '* ]]; then
-        echo 'Pinned one-core OpenC910, unchanged CVA6 32x32 integer matmul source.'
+        echo 'Pinned one-core OpenC910, using the shared 32x32 integer matmul with five repeats.'
         echo 'Use .build_openc910.sh to prepare the workload and testbench, then .compare.sh to compare the simulators.'
+        echo 'Optional affinity: OPENC910_CPU, OPENC910_CPUS4, OPENC910_CPUS8.'
         echo 'Artifacts default to ./build (override OPENC910_WORK_ROOT).'
         return
     fi

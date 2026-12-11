@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+set -euo pipefail
+exec "$(dirname -- "${BASH_SOURCE[0]}")/.compare.sh" --8threads "$@"

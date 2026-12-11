@@ -36,10 +36,11 @@ int main(int argc,char**argv) {
   outputs.insert(outputs.end(),s.begin(),s.end());
  }
  g.ports.push_back({"result",outputs,false});
- Value payloads,packed;
+ Value payloads,packed,firstPayload;
  for(unsigned i=0;i<8;++i) {
   auto s=g.add("state",32,constant(0,32),{},{},"payload"+std::to_string(i));
-  auto next=g.binary("add",data,constant(i+1,32),32);
+  if(i==0)firstPayload=s;
+  auto next=i==7?firstPayload:g.binary("add",data,constant(i+1,32),32);
   g.states.push_back({s,next,{1}});
   payloads.insert(payloads.end(),s.begin(),s.end());
   if(i<7) { auto nibble=slice(next,0,4);packed.insert(packed.end(),nibble.begin(),nibble.end()); }
@@ -53,7 +54,7 @@ int main(int argc,char**argv) {
  if(std::string(argv[2])=="scan")g.attributes.push_back({"","native.scan_roots","1"});
  if(std::string(argv[2])=="uncached")g.attributes.push_back({"","native.uncached_state_transactions","1"});
  if(std::string(argv[2])=="branchless")g.attributes.push_back({"","native.branchless_chunk_deltas","1"});
- g.emit(argv[1],7,6,false,true,true,true,true,16);
+ g.emit(argv[1],7,std::string(argv[2])=="scalar"?1:6,false,true,true,true,true,16);
 }
 ''')
     (w/'run.cpp').write_text(r'''
@@ -85,7 +86,8 @@ int main() {
    if(i%3==0&&(edges&(1u<<(1-i%2))))expected[i]=m.data[0]+i+100;
    if(i%5==0&&enable&&(edges&1))expected[i]=old[i];
   }
-  for(unsigned i=0;i<expectedPayloads.size();++i)expectedPayloads[i]=m.data[0]+i+1;
+  expectedPayloads.back()=expectedPayloads.front();
+  for(unsigned i=0;i+1<expectedPayloads.size();++i)expectedPayloads[i]=m.data[0]+i+1;
   uint32_t packed=0;
   for(unsigned i=0;i<7;++i)packed|=(expectedPayloads[i]&15u)<<(i*4);
   previous=clocks;m.step();assert(m.result==expected);assert(m.payloads==expectedPayloads);
@@ -98,12 +100,15 @@ int main() {
 ''')
     flags = [a.cxx, '-std=c++23', '-O1', '-pthread', '-I'+str(include)]
     subprocess.run([*flags, w/'emit.cpp', '-o', w/'emit'], check=True)
-    for variant in ('scan', 'uncached', 'cached', 'branchless'):
+    for variant in ('scan', 'uncached', 'cached', 'branchless', 'scalar'):
         d=w/variant;d.mkdir()
         subprocess.run([w/'emit',d/'model.h',variant],check=True)
         generated=(d/'model.h').read_text()
         assert ('__cpphdl_cached_state_transactions = true' in generated)==(variant in ('cached', 'branchless'))
         parts = sorted(d.glob('model.part.*.cpp'))
+        if variant == 'scalar':
+            assert '__cpphdl_state_payload_dirty_' in generated
+            assert '__cpphdl_state_snapshot' in generated
         if variant == 'branchless':
             sources = ''.join(part.read_text() for part in parts)
             assert 'ull & (0ull - uint64_t(__cpphdl_delta_' in sources

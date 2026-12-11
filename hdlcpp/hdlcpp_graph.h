@@ -49,8 +49,13 @@ class Lowering {
     unsigned controlDepth = 0;
     unsigned callDepth = 0;
     std::map<const ValueSymbol*, size_t> ram;
-    std::map<size_t, const Symbol*> ramWriters;
-    const Symbol* process = nullptr;
+    struct BankedRam {
+        struct Read { Value address, result; };
+        struct Write { Value address, data, enabled; unsigned offset; };
+        std::vector<Read> reads;
+        std::vector<Write> writes;
+    };
+    std::map<size_t, BankedRam> bankedRam;
     bool sequentialProcess = false;
     Value processEnable{1};
     Value memoryActive{1};
@@ -61,6 +66,9 @@ class Lowering {
     std::map<const ValueSymbol*,std::set<const SubroutineSymbol*>> references;
     std::set<size_t> undefinedFunctionStorage;
     std::set<const VariableSymbol*> taskInductionVariables;
+    std::vector<const ValueSymbol*> nonblockingRegisters;
+    std::vector<const VariableSymbol*> initializers;
+    std::set<const ValueSymbol*> continuousTargets;
 
     const ValueSymbol* memoryBase(const Expression& expression) const {
         if (expression.kind != ExpressionKind::NamedValue && expression.kind != ExpressionKind::HierarchicalValue)
@@ -70,15 +78,19 @@ class Lowering {
     }
     Value memoryAddress(const ValueSymbol& symbol, Value index, bool signedIndex=false) {
         const auto range = symbol.getType().getFixedRange();
-        // Runtime rows use increasing SV subscripts, independently of packed
-        // bitstream order. Keep full selector width before the bounds check.
-        index = resize(std::move(index),64,signedIndex);
-        return graph.binary("sub",index,constant(uint64_t(range.lower()),64),64);
+        // Allow an extra sign bit before subtracting the lower bound. A wide
+        // invalid selector must not wrap around to a valid 64-bit row number.
+        const auto addressWidth = std::max<size_t>(64, index.size() + 1);
+        index = resize(std::move(index), addressWidth, signedIndex);
+        auto lower = resize(constant(uint64_t(range.lower()), 64), addressWidth, true);
+        auto offset = graph.binary("sub", std::move(index), std::move(lower), addressWidth);
+        if (addressWidth == 64) return offset;
+        auto overflow = boolean(slice(offset, 64, addressWidth - 64));
+        return graph.mux(overflow, constant(UINT64_MAX, 64), slice(offset, 0, 64));
     }
-    Value memoryRead(const ValueSymbol& symbol, Value index, bool signedIndex=false) {
-        auto identity=ram.at(&symbol);
-        auto address=memoryAddress(symbol,std::move(index),signedIndex);
-        graph.memoryAccesses.push_back({identity,address,both(active,both(memoryActive,processEnable)),sequentialProcess});
+    Value memoryReadRow(size_t identity, const Value& address) {
+        // The native read returns zero for the two-state form of an invalid
+        // SV subscript. Checked C++HDL graph accesses are a separate contract.
         Value result;
         for(unsigned offset=0;offset<graph.memories[identity].width;offset+=64) {
             auto part=graph.add("memory_read",std::min(64u,graph.memories[identity].width-offset),address,
@@ -87,44 +99,106 @@ class Lowering {
         }
         return result;
     }
-    void discoverMemories() {
-        // Whole-array assignments are register-bank updates. Representing the
-        // reads as RAM while assigning the packed bank as ordinary state
-        // creates two independent stores (and reads permanent zeroes).
-        std::set<const ValueSymbol*> wholeArrayWrites;
-        auto wholeArrays=makeVisitor([&](auto& self,const AssignmentExpression& assignment) {
-            const auto& left=assignment.left();
-            if(left.kind==ExpressionKind::NamedValue || left.kind==ExpressionKind::HierarchicalValue) {
-                const auto& symbol=left.as<ValueExpressionBase>().symbol;
-                if(symbol.getType().getCanonicalType().kind==SymbolKind::FixedSizeUnpackedArrayType)
-                    wholeArrayWrites.insert(&symbol);
+    Value memoryRead(const ValueSymbol& symbol, Value index, bool signedIndex=false) {
+        const auto identity = ram.at(&symbol);
+        auto address = memoryAddress(symbol, std::move(index), signedIndex);
+        if (const auto banked = bankedRam.find(identity); banked != bankedRam.end()) {
+            auto result = graph.wire(graph.memories[identity].width, symbol.getHierarchicalPath() + " read");
+            banked->second.reads.push_back({std::move(address), result});
+            return result;
+        }
+        return memoryReadRow(identity, address);
+    }
+
+    void lowerBankedRam() {
+        for (auto& [identity, model] : bankedRam) {
+            const auto memory = graph.memories[identity];
+            std::set<unsigned> boundaries{0, memory.width};
+            for (const auto& write : model.writes) {
+                boundaries.insert(write.offset);
+                boundaries.insert(write.offset + unsigned(write.data.size()));
             }
-            self.visitDefault(assignment);
-        });
-        for(auto symbol:hardware)if(symbol->kind==SymbolKind::ProceduralBlock)
-            symbol->as<ProceduralBlockSymbol>().getBody().visit(wholeArrays);
-        auto visitor=makeVisitor([&](auto& self,const AssignmentExpression& assignment) {
-            if(assignment.isNonBlocking()) {
-                const auto* base=&assignment.left();
-                while(base->kind==ExpressionKind::ElementSelect || base->kind==ExpressionKind::RangeSelect) {
-                    if(base->kind==ExpressionKind::ElementSelect)base=&base->as<ElementSelectExpression>().value();
-                    else base=&base->as<RangeSelectExpression>().value();
+            std::vector<Value> results(model.reads.size());
+            for (auto start = boundaries.begin(), end = std::next(start); end != boundaries.end(); ++start, ++end) {
+                const auto count = *end - *start;
+                const auto bank = start == boundaries.begin() ? identity : graph.memories.size();
+                auto name = memory.name;
+                if (boundaries.size() > 2) name += "[" + std::to_string(*end - 1) + ":" + std::to_string(*start) + "]";
+                if (bank == identity) graph.memories[bank] = {name, count, memory.depth};
+                else graph.memories.push_back({name, count, memory.depth});
+                // All writes either cover this bank or leave it untouched.
+                // Simultaneous writes to disjoint bit slices must both survive.
+                for (const auto& write : model.writes) {
+                    if (write.offset <= *start && write.offset + write.data.size() >= *end)
+                        graph.memoryWrites.push_back({bank, write.address,
+                            slice(write.data, *start - write.offset, count), write.enabled});
                 }
-                if(base->kind==ExpressionKind::NamedValue || base->kind==ExpressionKind::HierarchicalValue) {
-                    const auto& symbol=base->as<ValueExpressionBase>().symbol;
-                    const auto& type=symbol.getType().getCanonicalType();
-                    if(type.kind==SymbolKind::FixedSizeUnpackedArrayType && !ram.count(&symbol) && !wholeArrayWrites.count(&symbol)) {
-                        const auto& array=type.as<FixedSizeUnpackedArrayType>();
-                        if(!array.elementType.isIntegral())fail("RAM rows must be packed integral values",base->sourceRange);
-                        ram[&symbol]=graph.memories.size();
-                        graph.memories.push_back({symbol.getHierarchicalPath(),width(array.elementType),uint64_t(array.range.width())});
+                for (size_t index = 0; index < model.reads.size(); ++index) {
+                    auto bits = memoryReadRow(bank, model.reads[index].address);
+                    results[index].insert(results[index].end(), bits.begin(), bits.end());
+                }
+            }
+            for (size_t index = 0; index < model.reads.size(); ++index)
+                graph.connect(model.reads[index].result, results[index]);
+        }
+    }
+
+    void discoverStorage() {
+        struct RowWriters {
+            const Symbol* first;
+            bool multiple = false, eligible = true, wholeRows = true;
+        };
+        std::map<const ValueSymbol*, RowWriters> rowWriters;
+        std::vector<const ValueSymbol*> arrays;
+        std::set<const ValueSymbol*> registers;
+        for (auto block : hardware) if (block->kind == SymbolKind::ProceduralBlock) {
+            const auto& procedural = block->as<ProceduralBlockSymbol>();
+            if (procedural.procedureKind == ProceduralBlockKind::Initial ||
+                procedural.procedureKind == ProceduralBlockKind::Final) continue;
+            auto visitor=makeVisitor([&](auto& self, const AssignmentExpression& assignment) {
+                const auto& left = assignment.left();
+                const auto* base = &left;
+                const ElementSelectExpression* row = nullptr;
+                for (;;) {
+                    if (base->kind == ExpressionKind::ElementSelect) {
+                        row = &base->as<ElementSelectExpression>();
+                        base = &row->value();
+                    }
+                    else if (base->kind == ExpressionKind::RangeSelect) base = &base->as<RangeSelectExpression>().value();
+                    else if (base->kind == ExpressionKind::MemberAccess) base = &base->as<MemberAccessExpression>().value();
+                    else if (base->kind == ExpressionKind::Conversion) base = &base->as<ConversionExpression>().operand();
+                    else break;
+                }
+                if (base->kind == ExpressionKind::NamedValue || base->kind == ExpressionKind::HierarchicalValue) {
+                    const auto& symbol = base->as<ValueExpressionBase>().symbol;
+                    if (assignment.isNonBlocking() && base == &left && registers.insert(&symbol).second)
+                        nonblockingRegisters.push_back(&symbol);
+                    const auto& type = symbol.getType().getCanonicalType();
+                    if (type.kind == SymbolKind::FixedSizeUnpackedArrayType) {
+                        const auto& array = type.as<FixedSizeUnpackedArrayType>();
+                        if (array.elementType.isIntegral()) {
+                            const auto [entry, inserted] = rowWriters.try_emplace(&symbol, RowWriters{block});
+                            if (inserted) arrays.push_back(&symbol);
+                            auto& writer = entry->second;
+                            writer.multiple |= writer.first != block;
+                            writer.eligible &= assignment.isNonBlocking() && row && &row->value() == base;
+                            writer.wholeRows &= row == &left;
+                        }
                     }
                 }
-            }
-            self.visitDefault(assignment);
-        });
-        for(auto symbol:hardware)if(symbol->kind==SymbolKind::ProceduralBlock)
-            symbol->as<ProceduralBlockSymbol>().getBody().visit(visitor);
+                self.visitDefault(assignment);
+            });
+            procedural.getBody().visit(visitor);
+        }
+        for (const auto* symbol : arrays) {
+            const auto& writers = rowWriters.at(symbol);
+            if (!writers.eligible || (!writers.multiple && !writers.wholeRows)) continue;
+            const auto& array = symbol->getType().getCanonicalType().as<FixedSizeUnpackedArrayType>();
+            const auto identity = graph.memories.size();
+            ram[symbol] = identity;
+            graph.memories.push_back({symbol->getHierarchicalPath(), width(array.elementType), uint64_t(array.range.width())});
+            if (!writers.wholeRows) bankedRam.try_emplace(identity);
+        }
     }
 
     [[noreturn]] void fail(const std::string& message, SourceRange range = {}) const {
@@ -200,6 +274,41 @@ class Lowering {
     Value both(Value left, Value right) { return graph.binary("and", boolean(left), boolean(right), 1); }
     Value either(Value left, Value right) { return graph.binary("or", boolean(left), boolean(right), 1); }
 
+    Value wildcardMatch(const Value& value, const SVInt& pattern, bool ignoreX) {
+        Value tested, expected;
+        for (size_t lane = 0; lane < value.size(); ++lane) {
+            const auto bit = pattern[int32_t(lane)];
+            if (bit.isUnknown()) {
+                if (ignoreX || bit.value == logic_t::z.value) continue;
+                // A literal X cannot match a two-state bit in casez.
+                return {0};
+            }
+            tested.push_back(value[lane]);
+            expected.push_back(bit.value);
+        }
+        if (tested.empty()) return {1};
+        return graph.binary("eq", std::move(tested), std::move(expected), 1);
+    }
+
+    Value inside(const InsideExpression& expression) {
+        if (!expression.left().type->isIntegral()) fail("inside requires an integral operand", expression.sourceRange);
+        auto value = expr(expression.left());
+        Value match{0};
+        for (auto item : expression.rangeList()) {
+            if (!item->type->isIntegral() || item->kind == ExpressionKind::ValueRange)
+                fail("inside requires integral set members", item->sourceRange);
+            EvalContext context(ASTContext(*scope, LookupLocation::max));
+            const auto pattern = item->eval(context);
+            if (pattern && pattern.isInteger() && pattern.integer().hasUnknown()) {
+                match = either(match, wildcardMatch(value, pattern.integer(), true));
+            } else {
+                auto member = pattern && pattern.isInteger() ? bits(pattern) : expr(*item);
+                match = either(match, graph.binary("eq", value, member, 1));
+            }
+        }
+        return match;
+    }
+
     std::pair<int64_t, unsigned> selection(const Expression& expression) {
         if (expression.kind == ExpressionKind::MemberAccess) {
             const auto& member = expression.as<MemberAccessExpression>();
@@ -228,6 +337,53 @@ class Lowering {
         }
         return {lowest * stride, width(*expression.type)};
     }
+
+    Value readRange(const RangeSelectExpression& part) {
+        auto source = expr(part.value());
+        const auto kind = part.getSelectionKind();
+        if (kind == RangeSelectionKind::Simple) {
+            const auto [offset, count] = selection(part);
+            return slice(source, offset, count);
+        }
+        auto selector = expr(part.left());
+        const auto range = part.value().type->getFixedRange();
+        const auto count = width(*part.type);
+        const auto* element = part.value().type->getArrayElementType();
+        const auto stride = element ? width(*element) : 1;
+        const auto span = int64_t(count / stride) - 1;
+        const auto backward = kind == RangeSelectionKind::IndexedDown ? span : 0;
+        const auto forward = span - backward;
+        const auto first = int64_t(range.lower()) - forward;
+        const auto last = int64_t(range.upper()) + backward;
+        const bool descending = range.left >= range.right;
+        const bool signedIndex = part.left().type->isSigned();
+        const auto origin = descending ? int64_t(range.right) + backward : int64_t(range.right) - forward;
+        if (const auto known = number(selector)) {
+            if (!signedIndex && *known > uint64_t(INT64_MAX)) return Value(count, 0);
+            const auto index = signedIndex ? Graph::signedNumber(*known, selector.size()) : int64_t(*known);
+            if (index < first || index > last) return Value(count, 0);
+            return slice(source, (descending ? index - origin : origin - index) * stride, count);
+        }
+        if (selector.size() > 64) fail("indexed part-select base exceeds 64 bits", part.left().sourceRange);
+        selector = resize(std::move(selector), 64, signedIndex);
+        const std::string compare = signedIndex ? "slt" : "lt";
+        const auto above = !signedIndex && first < 0 ? Value{1} :
+            invert(graph.binary(compare, selector, constant(first, 64), 1));
+        const auto below = !signedIndex && last < 0 ? Value{0} :
+            invert(graph.binary(compare, constant(last, 64), selector, 1));
+        const auto at = constant(origin, 64);
+        auto offset = graph.binary("sub", descending ? selector : at, descending ? at : selector, 64);
+        offset = graph.binary("mul", offset, constant(stride, 64), 64);
+        // A partly out-of-range select keeps its in-range lanes. Pad both
+        // sides with the graph's two-state representation of unknown bits.
+        source.insert(source.begin(), count - 1, 0);
+        source.resize(source.size() + count - 1, 0);
+        offset = graph.binary("add", offset, constant(count - 1, 64), 64);
+        auto selected = count <= 64 ? graph.add("word_slice", count, std::move(source), std::move(offset)) :
+            graph.binary("shr", std::move(source), std::move(offset), count);
+        return graph.mux(both(above, below), std::move(selected), Value(count, 0));
+    }
+
     Value binary(BinaryOperator op, Value left, Value right, unsigned resultWidth, bool sign) {
         using B = BinaryOperator;
         if (op == B::LogicalAnd) return both(left,right);
@@ -270,6 +426,14 @@ class Lowering {
         case E::Conversion: {
             const auto& conversion = expression.as<ConversionExpression>();
             const auto& from=*conversion.operand().type;
+            if (conversion.conversionKind == ConversionKind::StreamingConcat) {
+                auto operand = expr(conversion.operand());
+                const auto count = width(*expression.type);
+                if (operand.size() > count) fail("stream does not fit assignment target", expression.sourceRange);
+                // Streams fill the destination from its most significant end.
+                operand.insert(operand.begin(), count - operand.size(), 0);
+                return operand;
+            }
             if(expression.type->isFloating()) {
                 auto operand=expr(conversion.operand());
                 if(from.isFloating() && width(from)==width(*expression.type))return operand;
@@ -280,14 +444,12 @@ class Lowering {
             if(from.isFloating())fail("numeric real-to-integer conversion unsupported; use $realtobits/$shortrealtobits for bit patterns",expression.sourceRange);
             return resize(expr(conversion.operand()),width(*expression.type),conversion.operand().type->isSigned());
         }
+        case E::Inside: return inside(expression.as<InsideExpression>());
         case E::MemberAccess: {
             auto [offset,count] = selection(expression);
             return slice(expr(expression.as<MemberAccessExpression>().value()),offset,count);
         }
-        case E::RangeSelect: {
-            auto [offset,count] = selection(expression);
-            return slice(expr(expression.as<RangeSelectExpression>().value()),offset,count);
-        }
+        case E::RangeSelect: return readRange(expression.as<RangeSelectExpression>());
         case E::ElementSelect: {
             const auto& element = expression.as<ElementSelectExpression>();
             auto index = expr(element.selector());
@@ -308,6 +470,31 @@ class Lowering {
             Value result;
             for (size_t index = operands.size(); index > 0; --index) {
                 auto part = expr(*operands[index-1]); result.insert(result.end(),part.begin(),part.end());
+            }
+            return result;
+        }
+        case E::Streaming: {
+            const auto& stream = expression.as<StreamingConcatenationExpression>();
+            if (!stream.isFixedSize() || stream.getBitstreamWidth() > 1048576)
+                fail("stream requires a fixed hardware size", expression.sourceRange);
+            Value packed;
+            packed.reserve(stream.getBitstreamWidth());
+            const auto operands = stream.streams();
+            for (size_t index = operands.size(); index > 0; --index) {
+                const auto& item = operands[index - 1];
+                if (item.withExpr) fail("stream with a range selector unsupported", expression.sourceRange);
+                auto part = expr(*item.operand);
+                packed.insert(packed.end(), part.begin(), part.end());
+            }
+            const auto block = stream.getSliceSize();
+            if (block == 0 || block >= packed.size()) return packed;
+            Value result;
+            result.reserve(packed.size());
+            // The leftmost partial slice becomes the least significant slice.
+            for (size_t end = packed.size(); end != 0;) {
+                const size_t start = end - (end % block ? end % block : block);
+                result.insert(result.end(), packed.begin() + start, packed.begin() + end);
+                end = start;
             }
             return result;
         }
@@ -498,28 +685,58 @@ class Lowering {
         default: fail("unsupported expression " + std::string(toString(expression.kind)),expression.sourceRange);
         }
     }
+    const Expression& selectBase(const Expression& select) {
+        using E = ExpressionKind;
+        if (select.kind == E::ElementSelect) return select.as<ElementSelectExpression>().value();
+        if (select.kind == E::RangeSelect) return select.as<RangeSelectExpression>().value();
+        return select.as<MemberAccessExpression>().value();
+    }
+    void memoryWrite(const ValueSymbol& symbol, const ElementSelectExpression& row,
+                     const Expression& target, Value value, bool nonblocking, const Value& guard) {
+        if (!nonblocking || !sequentialProcess)
+            fail("RAM writes require a clocked nonblocking assignment", target.sourceRange);
+        const auto identity = ram.at(&symbol);
+        auto address = memoryAddress(symbol, expr(row.selector()), row.selector().type->isSigned());
+        // SystemVerilog discards writes through an invalid index.
+        const auto inRange = graph.binary("lt", address, constant(graph.memories[identity].depth, 64), 1);
+        auto enabled = both(inRange, both(processEnable, both(memoryActive, both(active, guard))));
+        if (auto banked = bankedRam.find(identity); banked != bankedRam.end()) {
+            value = resize(std::move(value), width(*target.type));
+            int64_t offset = 0;
+            for (auto select = &target; select != &row;) {
+                offset += selection(*select).first;
+                select = &selectBase(*select);
+                const auto end = std::min(offset + int64_t(value.size()), int64_t(width(*select->type)));
+                const auto start = std::max<int64_t>(0, offset);
+                if (start >= end) return;
+                value = slice(value, start - offset, unsigned(end - start));
+                offset = start;
+            }
+            banked->second.writes.push_back({std::move(address), std::move(value), std::move(enabled), unsigned(offset)});
+            return;
+        }
+        if (&target != &row) fail("partial RAM row writes require a fixed slice", target.sourceRange);
+        graph.memoryWrites.push_back({identity, std::move(address),
+            resize(std::move(value), graph.memories[identity].width), std::move(enabled)});
+    }
     void assign(const Expression& target, Value value, bool nonblocking, Value guard = {1}) {
         using E = ExpressionKind;
-        const Expression* part=&target;
-        while(part->kind==E::ElementSelect || part->kind==E::RangeSelect || part->kind==E::MemberAccess) {
-            if(part->kind==E::ElementSelect) {
-                const auto& element=part->as<ElementSelectExpression>();
-                if(part!=&target && memoryBase(element.value()))
-                    fail("partial RAM row writes require explicit whole-row merging",target.sourceRange);
-                part=&element.value();
-            }else if(part->kind==E::RangeSelect)part=&part->as<RangeSelectExpression>().value();
-            else part=&part->as<MemberAccessExpression>().value();
+        if (target.kind == E::Assignment) {
+            const auto& connection = target.as<AssignmentExpression>();
+            if (!connection.isLValueArg()) fail("unsupported nested assignment target", target.sourceRange);
+            const auto& source = *connection.right().unwrapImplicitConversions().type;
+            assign(connection.left(), resize(std::move(value), width(*connection.left().type), source.isSigned()),
+                   nonblocking, std::move(guard));
+            return;
         }
-        if(target.kind==E::ElementSelect) {
-            const auto& element=target.as<ElementSelectExpression>();
-            if(auto symbol=memoryBase(element.value())) {
-                if(!nonblocking || !sequentialProcess)fail("RAM writes require a clocked nonblocking assignment",target.sourceRange);
-                auto identity=ram.at(symbol);
-                auto [writer,fresh]=ramWriters.emplace(identity,process);
-                if(!fresh && writer->second!=process)fail("RAM has multiple writing processes",target.sourceRange);
-                graph.memoryWrites.push_back({identity,memoryAddress(*symbol,expr(element.selector()),element.selector().type->isSigned()),
-                    resize(std::move(value),graph.memories[identity].width),both(processEnable,both(memoryActive,both(active,guard)))});
-                return;
+        for (auto part = &target; part->kind == E::ElementSelect || part->kind == E::RangeSelect ||
+             part->kind == E::MemberAccess; part = &selectBase(*part)) {
+            if (part->kind == E::ElementSelect) {
+                const auto& element = part->as<ElementSelectExpression>();
+                if (const auto* symbol = memoryBase(element.value())) {
+                    memoryWrite(*symbol, element, target, std::move(value), nonblocking, guard);
+                    return;
+                }
             }
         }
         if (target.kind == E::NamedValue || target.kind == E::HierarchicalValue) {
@@ -537,12 +754,17 @@ class Lowering {
             return;
         }
         if (target.kind == E::Conversion) { assign(target.as<ConversionExpression>().operand(),value,nonblocking,guard); return; }
-        if (target.kind == E::Concatenation) {
-            auto operands = target.as<ConcatenationExpression>().operands();
+        if (target.kind == E::Concatenation || target.kind == E::SimpleAssignmentPattern ||
+            target.kind == E::StructuredAssignmentPattern || target.kind == E::ReplicatedAssignmentPattern) {
+            auto operands = target.kind == E::Concatenation ? target.as<ConcatenationExpression>().operands() :
+                static_cast<const AssignmentPatternExpressionBase&>(target).elements();
             unsigned offset = 0;
             for (size_t index = operands.size(); index > 0; --index) {
-                auto count = width(*operands[index-1]->type);
-                assign(*operands[index-1],slice(value,offset,count),nonblocking,guard); offset += count;
+                const auto& operand = *operands[index - 1];
+                const auto& type = operand.kind == E::Assignment ?
+                    *operand.as<AssignmentExpression>().right().unwrapImplicitConversions().type : *operand.type;
+                auto count = width(type);
+                assign(operand,slice(value,offset,count),nonblocking,guard); offset += count;
             }
             return;
         }
@@ -661,6 +883,42 @@ class Lowering {
         }
         fail("initial process only supports constant parameter assertions",stmt.sourceRange);
     }
+    const Expression* countedLoopBound(const ForLoopStatement& loop) {
+        if (loop.loopVars.size() != 1 || loop.steps.size() != 1 || !pureIntegralExpression(*loop.stopExpr)) return nullptr;
+        const auto& step = loop.steps.front()->unwrapImplicitConversions();
+        if (step.kind != ExpressionKind::UnaryOp) return nullptr;
+        const auto& update = step.as<UnaryExpression>();
+        using U = UnaryOperator;
+        const bool increment = update.op == U::Preincrement || update.op == U::Postincrement;
+        if (!increment && update.op != U::Predecrement && update.op != U::Postdecrement) return nullptr;
+        const auto* index = loop.loopVars.front();
+        auto isIndex = [&](const Expression& expr) {
+            const auto& ref = expr.unwrapImplicitConversions();
+            return ref.kind == ExpressionKind::NamedValue && &ref.as<NamedValueExpression>().symbol == index;
+        };
+        if (!isIndex(update.operand())) return nullptr;
+        auto findBound = [&](auto& self, const Expression& expression) -> const Expression* {
+            const auto& test = expression.unwrapImplicitConversions();
+            if (test.kind != ExpressionKind::BinaryOp) return nullptr;
+            const auto& comparison = test.as<BinaryExpression>();
+            using B = BinaryOperator;
+            if (comparison.op == B::LogicalAnd) {
+                if (const auto* bound = self(self, comparison.left())) return bound;
+                return self(self, comparison.right());
+            }
+            const bool less = comparison.op == B::LessThan || comparison.op == B::LessThanEqual;
+            const bool greater = comparison.op == B::GreaterThan || comparison.op == B::GreaterThanEqual;
+            const Expression* limit = nullptr;
+            if ((increment ? less : greater) && isIndex(comparison.left())) limit = &comparison.right();
+            if ((increment ? greater : less) && isIndex(comparison.right())) limit = &comparison.left();
+            if (!limit) return nullptr;
+            EvalContext context(ASTContext(*scope, LookupLocation::max));
+            const auto constantLimit = limit->eval(context);
+            return constantLimit && constantLimit.isInteger() && !constantLimit.integer().hasUnknown() ? &expression : nullptr;
+        };
+        return findBound(findBound, *loop.stopExpr);
+    }
+
     void statement(const Statement& stmt) {
         // Unreachable statements (including subsequent loop iterations)
         // have no effects and need not be lowered.
@@ -684,22 +942,67 @@ class Lowering {
         }
         case S::Case: {
             const auto& cases = stmt.as<CaseStatement>();
-            if (cases.condition != CaseStatementCondition::Normal) fail("wildcard case unsupported",stmt.sourceRange);
+            if (cases.condition == CaseStatementCondition::Inside) fail("case inside unsupported", stmt.sourceRange);
             auto value = expr(cases.expr);
             auto before = current, beforePending = pending;
             auto outerActive=memoryActive,beforeLive=active,beforeReturn=returned;
             ++controlDepth;
             std::vector<Value> conditions;
+            uint64_t fixedMask = 0, fixedValue = 0;
+            std::map<Bit, unsigned> selectorBits;
+            std::vector<std::pair<unsigned, unsigned>> sameBit;
+            // Slang can extend a narrow case expression to match an unsized
+            // label. Count the reachable patterns after that extension.
+            if (value.size() <= 64) for (unsigned lane = 0; lane < value.size(); ++lane) {
+                const auto bit = graph.resolve(value[lane]);
+                if (bit < 2) {
+                    fixedMask |= uint64_t(1) << lane;
+                    fixedValue |= bit << lane;
+                } else {
+                    const auto [first, inserted] = selectorBits.emplace(bit, lane);
+                    if (!inserted) sameBit.emplace_back(first->second, lane);
+                }
+            }
+            std::set<uint64_t> labels;
             for (auto& item : cases.items) {
                 Value match{0};
-                for (auto option : item.expressions) match = either(match,binary(BinaryOperator::Equality,value,expr(*option),1,false));
+                for (auto option : item.expressions) {
+                    if (cases.condition != CaseStatementCondition::Normal) {
+                        EvalContext context(ASTContext(*scope, LookupLocation::max));
+                        auto pattern = option->eval(context);
+                        if (!pattern || !pattern.isInteger())
+                            fail("wildcard case requires constant integral labels", option->sourceRange);
+                        if (pattern.integer().hasUnknown()) {
+                            match = either(match, wildcardMatch(value, pattern.integer(),
+                                cases.condition == CaseStatementCondition::WildcardXOrZ));
+                            continue;
+                        }
+                    }
+                    auto candidate = expr(*option);
+                    if (value.size() <= 64) {
+                        const auto label = number(graph.resolved(resize(candidate, value.size())));
+                        if (label && (*label & fixedMask) == fixedValue &&
+                            std::all_of(sameBit.begin(), sameBit.end(), [&](const auto& lanes) {
+                                return (((*label >> lanes.first) ^ (*label >> lanes.second)) & 1) == 0;
+                            })) labels.insert(*label);
+                    }
+                    match = either(match, binary(BinaryOperator::Equality, value, std::move(candidate), 1, false));
+                }
                 conditions.push_back(match);
             }
+            size_t remaining = cases.items.size();
+            const Statement* fallback = cases.defaultCase;
+            if (remaining && value.size() <= 64 && selectorBits.size() < 64 &&
+                labels.size() == (uint64_t(1) << selectorBits.size())) {
+                // Every value selects an arm. Use the last arm as the
+                // fallback so a missing default cannot invent a hold path.
+                fallback = cases.items[--remaining].stmt;
+            }
             Value matched{0};
-            for(const auto& condition:conditions)matched=either(matched,condition);
+            for(size_t index=0;index<remaining;++index)matched=either(matched,conditions[index]);
             memoryActive=both(outerActive,invert(matched));
-            if (cases.defaultCase) statement(*cases.defaultCase);
-            for (size_t index = cases.items.size(); index > 0; --index) {
+            if (fallback) statement(*fallback);
+            for (size_t index = remaining; index > 0; --index) {
                 auto otherwise = current, otherwisePending = pending;
                 auto otherwiseLive=active,otherwiseReturn=returned;
                 current = before; pending = beforePending;active=beforeLive;returned=beforeReturn;
@@ -725,14 +1028,30 @@ class Lowering {
             const auto& loop = stmt.as<ForLoopStatement>();
             for (auto variable : loop.loopVars) declaration(*variable);
             for (auto initial : loop.initializers) expr(*initial);
+            if (!loop.stopExpr) fail("unbounded for loop", stmt.sourceRange);
+            const Expression* bound = nullptr;
+            Value running{1};
             for (unsigned iteration = 0; iteration < 65536; ++iteration) {
-                if (!loop.stopExpr) fail("unbounded for loop",stmt.sourceRange);
-                auto stop = number(boolean(expr(*loop.stopExpr)));
-                if (!stop) fail("nonstatic for loop",stmt.sourceRange);
-                if (!*stop) return;
-                ++controlDepth;
-                statement(loop.body);
-                --controlDepth;
+                const auto condition = boolean(expr(*loop.stopExpr));
+                const auto stop = number(condition);
+                if (stop && !*stop) return;
+                if (!stop && !bound) {
+                    bound = countedLoopBound(loop);
+                    if (!bound) fail("nonstatic for loop", stmt.sourceRange);
+                }
+                if (bound) {
+                    const auto within = number(boolean(expr(*bound)));
+                    if (!within) fail("nonstatic counted-loop bound", bound->sourceRange);
+                    if (!*within) return;
+                    // A data-dependent exit also disables every later
+                    // iteration. Only the local induction variable advances.
+                    running = both(running, condition);
+                    branch(running, loop.body, nullptr);
+                } else {
+                    ++controlDepth;
+                    statement(loop.body);
+                    --controlDepth;
+                }
                 auto savedActive = active;
                 active = {1};
                 for (auto step : loop.steps) expr(*step);
@@ -803,9 +1122,30 @@ class Lowering {
         }
     }
     void clear() { current.clear(); pending.clear(); locals.clear(); written.clear(); active={1}; }
+    static bool pureIntegralExpression(const Expression& expression) {
+        if (!expression.type->isIntegral()) return false;
+        bool pure = true;
+        auto visitor = makeVisitor(
+            [&](auto& self, const UnaryExpression& value) {
+                switch (value.op) {
+                    case UnaryOperator::Preincrement: case UnaryOperator::Postincrement:
+                    case UnaryOperator::Predecrement: case UnaryOperator::Postdecrement: pure = false; return;
+                    default: self.visitDefault(value); break;
+                }
+            },
+            [&](auto& self, const auto& value) {
+                using T = std::decay_t<decltype(value)>;
+                if constexpr (std::is_same_v<T, AssignmentExpression> || std::is_same_v<T, CallExpression> ||
+                              std::is_same_v<T, NewArrayExpression> || std::is_same_v<T, NewClassExpression> ||
+                              std::is_same_v<T, NewCovergroupExpression>) pure = false;
+                else self.visitDefault(value);
+            });
+        expression.visit(visitor);
+        return pure;
+    }
     void collect(const Symbol& symbol) {
         if (symbol.kind == SymbolKind::Variable && symbol.as<VariableSymbol>().getInitializer())
-            fail("hardware declaration initializer unsupported",symbol.as<VariableSymbol>().getInitializer()->sourceRange);
+            initializers.push_back(&symbol.as<VariableSymbol>());
         if (symbol.kind == SymbolKind::Instance) {
             const auto& instance = symbol.as<InstanceSymbol>();
             hardware.push_back(&symbol);
@@ -852,10 +1192,10 @@ public:
                 references[&value.symbol].insert(referencingFunction);
             });
         top.visit(collector);
-        discoverMemories();
+        discoverStorage();
         for (auto symbol : hardware) {
             clear(); scope = symbol->getParentScope();
-            process=symbol;sequentialProcess=false;processEnable={1};memoryActive={1};
+            sequentialProcess=false;processEnable={1};memoryActive={1};
             if (symbol->kind == SymbolKind::Instance) {
                 auto& instance = symbol->as<InstanceSymbol>();
                 if (&instance == &top) continue;
@@ -896,7 +1236,9 @@ public:
                 const auto& net=symbol->as<NetSymbol>();
                 graph.connect(signal(net),resize(expr(*net.getInitializer()),width(net.getType()),net.getType().isSigned()));
             } else if (symbol->kind == SymbolKind::ContinuousAssign) {
-                expr(symbol->as<ContinuousAssignSymbol>().getAssignment()); finish(false);
+                expr(symbol->as<ContinuousAssignSymbol>().getAssignment());
+                continuousTargets.insert(written.begin(), written.end());
+                finish(false);
             } else {
                 auto& block = symbol->as<ProceduralBlockSymbol>();
                 if (block.isFromAssertion) fail("assertion process requires synthesis guard");
@@ -914,6 +1256,45 @@ public:
                 statement(*body); finish(sequential,enable);
             }
         }
+        for (const auto* variable : initializers) {
+            const auto& initializer = *variable->getInitializer();
+            if (signals.count(variable) || ram.count(variable) || !pureIntegralExpression(initializer))
+                fail("hardware declaration initializer unsupported", initializer.sourceRange);
+        }
+        auto unbound = [&](Bit bit) {
+            return bit > 1 && graph.nodes[Graph::owner(bit)].op == "wire" && graph.resolve(bit) == bit;
+        };
+        // A constant write enable can erase every update of a declared
+        // register. Keep its power-up value under the graph's two-state model.
+        for (const auto* symbol : nonblockingRegisters) {
+            const auto storage = signals.find(symbol);
+            if (storage == signals.end()) continue;
+            const auto& bits = storage->second;
+            for (size_t first = 0; first < bits.size();) {
+                if (!unbound(bits[first])) { ++first; continue; }
+                auto last = first + 1;
+                while (last < bits.size() && unbound(bits[last])) ++last;
+                auto stable = graph.wire(unsigned(last - first), symbol->getHierarchicalPath(), "state");
+                graph.connect(slice(bits, first, unsigned(last - first)), stable);
+                first = last;
+            }
+        }
+        // Bits outside all continuous assignments retain their undriven SV
+        // value, represented as zero in this two-state backend. Preserve the
+        // diagnostic for entirely undriven signals and procedural feedback.
+        size_t undriven = 0;
+        for (const auto* symbol : continuousTargets) {
+            const auto& bits = signals.at(symbol);
+            if (std::all_of(bits.begin(), bits.end(), unbound)) continue;
+            for (auto bit : bits) if (unbound(bit)) {
+                graph.aliases.emplace(bit, 0);
+                ++undriven;
+            }
+        }
+        if (undriven)
+            std::cerr << "hdlcpp native graph: represented " << undriven
+                      << " undriven bits of partially assigned signals as zero\n";
+        lowerBankedRam();
         graph.writeCpp(output);
         std::ofstream ports(output+".ports.tsv");
         for(const auto& port:graph.ports)ports<<port.name<<'\t'<<port.bits.size()<<'\t'<<port.input<<'\n';

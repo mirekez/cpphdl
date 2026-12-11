@@ -2,16 +2,35 @@
 set -euo pipefail
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 source "$SCRIPT_DIR/build.sh"
+eight=0
+for argument; do
+    case "$argument" in
+        --help)
+            printf '%s\n' 'Usage: .compare.sh [--8threads]' \
+                'Compare the one- and four-thread simulators, or select the eight-thread pair.'
+            exit 0 ;;
+        --8threads) eight=1 ;;
+        *) die 'usage: .compare.sh [--8threads]' ;;
+    esac
+done
 initialize
-[[ -f "$ROOT/prepared" ]] || die 'run .build_openc910.sh first'
+((eight)) || [[ -f "$ROOT/prepared" ]] || die 'run .build_openc910.sh first'
 exec 9> "$ROOT/.lock"
 flock -n 9 || die 'another OpenC910 build/run owns this work root'
+if [[ ! -f "$ROOT/prepared" ]] || ! workload_ready; then prepare; fi
 results="$ROOT/comparison.tsv"
+reference_mode=verilator
+modes=(verilator verilator-4threads hdlcpp cpphdl-native-graph cpphdl-native-graph-4threads)
+if ((eight)); then
+    results="$ROOT/comparison-8threads.tsv"
+    reference_mode=verilator-8threads
+    modes=(verilator-8threads hdlcpp cpphdl-native-graph-8threads)
+fi
 printf 'Backend\tBuild seconds\tRun seconds\tCycles\tCommits\tValidation\tSpeedup\n' > "$results"
 failed=0
 reference=
 reference4=
-for mode in verilator verilator-4threads hdlcpp cpphdl-native-graph cpphdl-native-graph-4threads; do
+for mode in "${modes[@]}"; do
     # Separate shells keep errexit effective inside every build and check.
     # FD 9 remains held by this comparison; children do not reacquire it.
     started=$EPOCHREALTIME
@@ -26,7 +45,7 @@ for mode in verilator verilator-4threads hdlcpp cpphdl-native-graph cpphdl-nativ
         printf '%s\t%s\t-\t-\t-\tCONVERTED\t-\n' "$mode" "$build_seconds" >> "$results"
         continue
     fi
-    if [[ "$mode" != verilator && -z "$reference" ]]; then
+    if [[ "$mode" != "$reference_mode" && -z "$reference" ]]; then
         printf '%s\t%s\t-\t-\t-\tNO VALIDATED REFERENCE\t-\n' "$mode" "$build_seconds" >> "$results"
         failed=1
         continue
@@ -34,7 +53,7 @@ for mode in verilator verilator-4threads hdlcpp cpphdl-native-graph cpphdl-nativ
     if bash "$SCRIPT_DIR/build.sh" compare-run "$mode"; then
         read -r cycles commits run_seconds < <(awk -F '[ =]+' '/^OPENC910_BENCH / {print $3, $5, $7}' "$ROOT/logs/run-$mode.log")
         case "$mode" in
-            verilator) reference=$run_seconds ;;
+            "$reference_mode") reference=$run_seconds ;;
             verilator-4threads) reference4=$run_seconds ;;
         esac
         baseline=$reference
@@ -52,4 +71,5 @@ if command -v column >/dev/null; then
 else
     cat "$results"
 fi
+printf 'Report: %s\n' "$results"
 exit "$failed"
