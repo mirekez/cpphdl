@@ -1,0 +1,35 @@
+diff --git a/scripts/build-cpphdl-rocket64-graph.sh b/scripts/build-cpphdl-rocket64-graph.sh
+--- a/scripts/build-cpphdl-rocket64-graph.sh
++++ b/scripts/build-cpphdl-rocket64-graph.sh
+@@ -11,4 +11,13 @@
+ link_source=${CPPHDL_GRAPH_LINK_SOURCE:-"$cpphdl_root/tools/cpphdl-graph-link.cpp"}
+ cxx=${CPPHDL_GRAPH_CXX:-clang++}
++# Use the runtime selected by the compiler, including compilers from Conda.
++cxx_library=$("$cxx" -print-file-name=libstdc++.so.6)
++link_rpath=()
++cmake_rpath=()
++if [[ "$cxx_library" == /* && -f "$cxx_library" ]]; then
++  cxx_library_dir=$(dirname -- "$(realpath -- "$cxx_library")")
++  link_rpath=("-Wl,-rpath,$cxx_library_dir")
++  cmake_rpath=("-DCMAKE_BUILD_RPATH=$cxx_library_dir")
++fi
+ [[ -x "$cpphdl_tool" && -f "$partition_tool" && -f "$link_source" ]] || {
+   echo "error: current cpphdl compiler and graph partition tools are required" >&2; exit 1;
+@@ -35,8 +44,8 @@
+   --jobs "${CPPHDL_GRAPH_JOBS:-1}" "${partition_args[@]}" 2>&1 | tee "$attempt/extract.log"
+ linker="$build_dir/graph-link"
+-if [[ ! -x "$linker" || "$link_source" -nt "$linker" || \
++if [[ ! -x "$linker" || "$0" -nt "$linker" || "$link_source" -nt "$linker" || \
+       "$cpphdl_include/cpphdl_graph.h" -nt "$linker" || \
+       "$cpphdl_include/cpphdl_graph_native.h" -nt "$linker" ]]; then
+-  "$cxx" -std=c++23 -O2 -I"$cpphdl_include" "$link_source" -o "$linker" \
++  "$cxx" -std=c++23 -O2 -I"$cpphdl_include" "$link_source" "${link_rpath[@]}" -o "$linker" \
+     > "$attempt/build-linker.log" 2>&1
+ fi
+@@ -73,5 +82,5 @@
+     'target_link_options(cpphdl-rocket64-graph-sim PRIVATE ' + json.dumps('-Wl,-rpath,' + str(riscv / 'lib')) + ')\n')
+ PY
+-cmake -S "$attempt" -B "$attempt/cmake" -DCMAKE_CXX_COMPILER="$cxx" \
++cmake -S "$attempt" -B "$attempt/cmake" -DCMAKE_CXX_COMPILER="$cxx" "${cmake_rpath[@]}" \
+   2>&1 | tee "$attempt/configure.log"
+ cmake --build "$attempt/cmake" --parallel "${CPPHDL_BUILD_JOBS:-1}" \

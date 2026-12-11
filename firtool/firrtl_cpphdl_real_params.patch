@@ -1,0 +1,24 @@
+diff --git a/lib/Conversion/Exportcpphdl/Exportcpphdl.cpp b/lib/Conversion/Exportcpphdl/Exportcpphdl.cpp
+--- a/lib/Conversion/Exportcpphdl/Exportcpphdl.cpp
++++ b/lib/Conversion/Exportcpphdl/Exportcpphdl.cpp
+@@ -1427,8 +1427,19 @@
+       os << "  inline static constexpr const char* cpphdl_parameter_" << name << " = \"";
+       os.write_escaped(string.getValue());
+       os << "\";\n";
++    } else if (auto floating = dyn_cast_or_null<FloatAttr>(value);
++               floating && floating.getType().isF64()) {
++      const auto &real = floating.getValue();
++      if (!real.isFinite())
++        return external.emitError("C++HDL real external parameter must be finite: ")
++               << parameter.getName();
++      char literal[32];
++      unsigned size = real.convertToHexString(literal, 0, false,
++                                              APFloat::rmNearestTiesToEven);
++      os << "  inline static constexpr double cpphdl_parameter_" << name
++         << " = " << StringRef(literal, size) << ";\n";
+     } else {
+-      return external.emitError("C++HDL external parameter must have a concrete integer or string value: ") << parameter.getName();
++      return external.emitError("C++HDL external parameter must have a concrete integer, double, or string value: ") << parameter.getName();
+     }
+   }
+   return success();

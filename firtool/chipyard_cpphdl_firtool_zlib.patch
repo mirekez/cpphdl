@@ -1,0 +1,17 @@
+diff --git a/tools/firtool-cpphdl/CMakeLists.txt b/tools/firtool-cpphdl/CMakeLists.txt
+--- a/tools/firtool-cpphdl/CMakeLists.txt
++++ b/tools/firtool-cpphdl/CMakeLists.txt
+@@ -50,6 +50,12 @@ target_link_libraries(firtool-cpphdl PRIVATE
+   MLIRTransforms
+ )
+-
++
++if(LLVM_ENABLE_ZLIB)
++  # Link zlib explicitly so the Conda linker can resolve LLVM's dependency.
++  find_package(ZLIB REQUIRED)
++  target_link_libraries(firtool-cpphdl PRIVATE ZLIB::ZLIB)
++endif()
++
+ if(NOT LLVM_ENABLE_RTTI)
+   target_compile_options(firtool-cpphdl PRIVATE -fno-rtti)
+ endif()
