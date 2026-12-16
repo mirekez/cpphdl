@@ -288,7 +288,7 @@ simulator_backends() {
         printf '%s\n' verilator-8threads cpphdl-native-graph-8threads
         return
     fi
-    printf '%s\n' verilator verilator-4threads cpphdl-native-graph cpphdl-native-graph-4threads
+    printf '%s\n' verilator cpphdl-native-graph verilator-4threads cpphdl-native-graph-4threads
     if ((all)); then printf '%s\n' cpphdl-optimize-combs cpphdl; fi
 }
 

@@ -3,7 +3,7 @@ set -euo pipefail
 
 test_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 if [[ ${1:-} == --help ]]; then
-    printf '%s\n' 'Run the OpenTitan Ibex, VeeR EH2, Vortex and SERV comparisons and print a combined report.'
+    printf '%s\n' 'Compare OpenTitan Ibex, VeeR EH2, Vortex and SERV at one, four and eight threads and print a combined report.'
     printf '%s\n' 'Use --earlgrey to run the full Earl Grey AES test for the OpenTitan comparison.'
     printf '%s\n' 'Use --8threads to run all six matrix-multiply comparisons at eight threads.'
     printf '%s\n' 'Use BENCH_THREADS, BENCH_CPUS, BENCH_JOBS, BENCH_WORK_ROOT and the individual tool overrides.'
@@ -12,7 +12,7 @@ fi
 if [[ $# == 1 && $1 == --8threads ]]; then
     failed=0
     for fixture in cva6 openc910 opentitan veer-eh2 vortex serv; do
-        "$test_dir/$fixture/.compare-8threads.sh" || failed=1
+        "$test_dir/$fixture/.compare.sh" --8threads || failed=1
     done
     exit "$failed"
 fi
@@ -50,7 +50,16 @@ for fixture in opentitan veer-eh2 vortex serv; do
         fi
     fi
     failed=1
-    printf '%s\t%s\t-\t-\t-\t-\tFAILED\n' "$label" "${BENCH_THREADS:-1}" >> "$report"
+    if [[ -n ${BENCH_THREADS:-} ]]; then
+        threads=("$BENCH_THREADS")
+    elif [[ "$label" == opentitan-earlgrey ]]; then
+        threads=(1)
+    else
+        threads=(1 4 8)
+    fi
+    for count in "${threads[@]}"; do
+        printf '%s\t%s\t-\t-\t-\t-\tFAILED\n' "$label" "$count" >> "$report"
+    done
 done
 printf '\nCombined comparison (%s)\n' "$report"
 if command -v column >/dev/null; then

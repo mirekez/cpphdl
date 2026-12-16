@@ -28,9 +28,9 @@ compare() {
         case "$argument" in
             --help)
                 echo 'Usage: .compare.sh [--rebuild] [--all | --8threads]'
-                echo 'Clone the local CVA6 checkout, then compare Verilator and native graph with one and four threads.'
+                echo 'Clone the local CVA6 checkout, then compare Verilator and native graph with one, four and eight threads.'
                 echo '--all also tests optimize-combs and default C++HDL.'
-                echo '--8threads compares the eight-thread simulators.'
+                echo '--8threads compares only the eight-thread simulators.'
                 echo '--rebuild rebuilds the conversion and simulators and discards partial backend objects.'
                 echo 'Compilation includes lowering and linking. Execution measures the simulator work loop.'
                 echo 'Cached builds retain their recorded build time. A resumed build reports only that attempt.'
@@ -56,15 +56,21 @@ compare() {
     printf 'Shared SV-to-C++ conversion: %s s (%s).\n' "$BUILD_SECONDS" "$BUILD_STATE" | tee "$ROOT/conversion-time.txt"
     local -a modes
     mapfile -t modes < <(simulator_backends "$all" "$eight")
+    if ((!eight)); then modes+=(verilator-8threads cpphdl-native-graph-8threads); fi
     printf 'backend\tcompilation_seconds\tbuild\texecution_seconds\tcycles\tcommits\tvalidation\tspeedup_vs_verilator\n' > "$report"
-    local mode seconds cycles commits speedup reference_seconds
+    local mode seconds cycles commits speedup baseline reference_seconds= reference8_seconds=
     for mode in "${modes[@]}"; do
         if [[ "$mode" != "$reference" ]]; then build_model "$mode"; fi
         build_measurement "$mode"
         run_model "$mode"
         read -r _ seconds _ cycles _ commits _ < "$ROOT/runs/$mode/result.txt"
-        if [[ "$mode" == "$reference" ]]; then reference_seconds=$seconds; fi
-        speedup=$(awk -v reference="$reference_seconds" -v elapsed="$seconds" 'BEGIN {printf "%.3f", reference/elapsed}')
+        case "$mode" in
+            verilator) reference_seconds=$seconds ;;
+            verilator-8threads) reference8_seconds=$seconds ;;
+        esac
+        baseline=$reference_seconds
+        [[ "$mode" != *-8threads ]] || baseline=$reference8_seconds
+        speedup=$(awk -v reference="$baseline" -v elapsed="$seconds" 'BEGIN {printf "%.3f", reference/elapsed}')
         printf '%s\t%s\t%s\t%s\t%s\t%s\tPASS\t%s\n' "$mode" "$BUILD_SECONDS" "$BUILD_STATE" "$seconds" "$cycles" "$commits" "$speedup" >> "$report"
     done
     comparison_table "$report"

@@ -2,8 +2,8 @@
 
 This benchmark compares native C++HDL graph simulation with Verilator on the
 same OpenC910 integer matrix multiplication workload. `.compare.sh` reports
-validated timings for one and four simulation threads, with speedup measured
-against Verilator at the same thread count.
+validated timings for one, four, and eight simulation threads, in that order.
+It measures speedup against Verilator at the same thread count.
 
 The source is [XUANTIE-RV/openc910](https://github.com/XUANTIE-RV/openc910), pinned
 to `b91c90914c19f114d35c8f6b73408eb241ed847c`. The upstream `smart_run` SoC holds
@@ -39,16 +39,16 @@ Run the benchmark from this directory.
 
 The preparation script clones the pinned upstream source into `./openc910`
 and builds the bare-metal image. `.compare.sh` refreshes the image when the
-workload source changes, builds and runs both Verilator models, converts the
-RTL with HDLCPP, and builds and runs both native graph models. The results are
+workload source changes, converts the RTL with HDLCPP, and builds and runs one
+Verilator and one native graph simulator for each thread count. The results are
 saved to `build/comparison.tsv`. Individual
 `.build_*` and `.run_*` scripts can also run each stage, including the separate
 default C++HDL and optimize-combs backends. For individual runs, establish the
 validation trace with `.run_openc910_verilator.sh` first and run
 `.build_openc910_hdlcpp.sh` before building the C++HDL models.
 
-Run `./.compare-8threads.sh` for the eight-thread pair. It prepares the workload
-as needed, saves `build/comparison-8threads.tsv`, and uses the eight-thread
+Run `./.compare.sh --8threads` for only the eight-thread pair. It prepares the
+workload as needed, saves `build/comparison-8threads.tsv`, and uses the eight-thread
 Verilator retirement trace for validation. The separate `-8threads` build and
 run scripts use the same reference.
 

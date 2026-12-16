@@ -8,8 +8,9 @@ Run from this directory on Linux:
 
 `./.build_all.sh` fetches the pinned CVA6 checkout, builds the bare-metal RV32
 workload, converts the RTL with HDLCPP, and builds the one- and four-thread
-Verilator and C++HDL native graph simulators. Run `./.compare.sh` to execute
-the benchmark and compare the results. The benchmark uses `cv32a6_imac_sv32`
+Verilator and C++HDL native graph simulators. Run `./.compare.sh` to build and
+compare the simulator pairs at one, four, and eight threads, in that order.
+The benchmark uses `cv32a6_imac_sv32`
 and five 32×32 integer matrix multiplies (163,840 MACs).
 
 ## Prerequisites
@@ -67,7 +68,7 @@ Use the same overrides for each command.
 Both `./.build_all.sh` and `./.compare.sh` accept `--all` to add C++HDL with
 `--optimize-combs` and default C++HDL. `--rebuild` regenerates the conversion
 and starts with empty simulator object caches. Compiler jobs are serial.
-Run `./.compare-8threads.sh` to build and compare the eight-thread simulators,
+Run `./.compare.sh --8threads` to compare only the eight-thread simulators,
 or `./.build_all.sh --8threads` to build them. The comparison saves
 `comparison-8threads.tsv` and uses the eight-thread Verilator retirement trace.
 
@@ -88,7 +89,8 @@ bits, and integer destination registers and values. The timed C++HDL run
 checks completion and checksum again. Verilator still formats its RTL trace
 during the timed run. C++HDL collects its comparison trace in a separate run.
 
-The report's speedup is single-threaded Verilator work time divided by
-backend work time.
+The report divides Verilator work time by backend work time. The eight-thread
+pair uses eight-thread Verilator as its baseline. The other rows use
+single-threaded Verilator.
 Per-run results and diagnostic logs are under `runs/` and `logs/` in the
 work root.

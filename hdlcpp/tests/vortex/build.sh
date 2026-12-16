@@ -62,7 +62,7 @@ ENTRY(_start)
 SECTIONS { . = 0x80000000; .text : { *(.text.start) *(.text*) } }
 EOF
     "${cross}gcc" -march=rv32im_zicsr -mabi=ilp32 -O2 -ffreestanding -nostdlib -static -no-pie \
-        -Wl,--no-relax,--build-id=none -T workload.ld start.S kernel.c -o workload.elf
+        -Wl,--no-relax,--build-id=none -T workload.ld start.S kernel.c -o workload.elf || return
     "${cross}objcopy" -O binary workload.elf workload.bin
 }
 
