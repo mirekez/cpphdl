@@ -4,6 +4,7 @@ REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 CXX=$(command -v "$1")
 FIXTURE="$REPO/hdlcpp/tests/cva6"
 TEST_ROOT=$(mktemp -d -t cva6-shell-test.XXXXXX)
+TEST_ROOT=$(realpath -- "$TEST_ROOT")
 trap 'rm -r -- "$TEST_ROOT"' EXIT
 export CVA6_WORK_ROOT="$TEST_ROOT/unused"
 for script in "$FIXTURE"/.*.sh "$FIXTURE"/build.sh "$FIXTURE"/convert.sh; do bash -n "$script"; done
@@ -12,6 +13,15 @@ bash "$FIXTURE/.compare.sh" --help >/dev/null
 [[ ! -e "$CVA6_WORK_ROOT" ]]
 source "$FIXTURE/build.sh"
 (
+    fixture="$TEST_ROOT/project/hdlcpp/tests/cva6"
+    mkdir -p "$fixture"
+    cp "$FIXTURE/build.sh" "$fixture/"
+    source "$fixture/build.sh"
+    unset CVA6_WORK_ROOT CVA6_SRC SPIKE_INSTALL_DIR
+    VERILATOR="$CXX" initialize
+    [[ "$ROOT" == "$fixture/build" && "$SOURCE" == "$fixture/cva6" ]]
+    [[ "$TMPDIR" == "$ROOT/tmp" && -d "$TMPDIR" ]]
+
     upstream="$TEST_ROOT/upstream"
     git init -q "$upstream"
     echo 'pinned source' > "$upstream/source.sv"
@@ -19,7 +29,6 @@ source "$FIXTURE/build.sh"
     git -C "$upstream" -c user.name=Test -c user.email=test@example.invalid commit -qm fixture
     CVA6_REVISION=$(git -C "$upstream" rev-parse HEAD)
     CVA6_URL="file://$upstream"
-    SOURCE="$TEST_ROOT/checkout"
     checkout_source
     checkout_source
     [[ $(cat "$SOURCE/source.sv") == 'pinned source' ]]

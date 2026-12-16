@@ -27,16 +27,16 @@ The scripts look for Verilator **5.050**. If it is unavailable, they fetch and
 build that release in the work root using Autoconf, GCC/G++, Flex, Bison and
 Perl. An explicit `VERILATOR` points to an existing installation.
 
-On the first run, Git needs network access. The pinned CVA6 clone contains
-the Spike sources used to build the FESVR static library locally. Build and run
-artifacts go under `/tmp/cva6-bash-<uid>-<fixture-id>`, where the fixture ID
-depends on this directory's path. Use Linux paths without whitespace for the
-upstream Makefile.
+On the first run, Git clones the pinned source into `./cva6`. That checkout
+contains the Spike sources used to build the FESVR static library locally.
+Build and run artifacts go under `./build` next to the scripts. Set
+`CVA6_WORK_ROOT` to place them elsewhere. Use Linux paths without whitespace
+for the upstream Makefile.
 
 | Environment variable | Default |
 | --- | --- |
 | `CVA6_SRC` | `./cva6` relative to this fixture |
-| `CVA6_WORK_ROOT` | Per-fixture directory under `/tmp` |
+| `CVA6_WORK_ROOT` | `./build` relative to this fixture |
 | `RISCV` | `$HOME/riscv` |
 | `CVA6_CROSS_COMPILE` | Find `riscv32-unknown-elf-` or `riscv64-unknown-elf-` under `$RISCV/bin` or on `PATH` |
 | `SPIKE_INSTALL_DIR` | FESVR built in the work root. An override must contain `include/fesvr/dtm.h` and `lib/libfesvr.a` |

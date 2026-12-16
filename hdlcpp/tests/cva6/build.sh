@@ -48,10 +48,8 @@ find_benchmark_verilator() {
 initialize() {
     SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
     REPO=$(cd "$SCRIPT_DIR/../../.." && pwd)
-    local workspace_id
-    workspace_id=$(printf '%s' "$SCRIPT_DIR" | sha256sum | cut -c1-12)
-    ROOT=$(realpath -m "${CVA6_WORK_ROOT:-/tmp/cva6-bash-$UID-$workspace_id}")
-    [[ "$ROOT" == /tmp/* && "$ROOT" != /tmp/ && "$ROOT" != *[[:space:]]* ]] || die 'CVA6_WORK_ROOT must be a directory below /tmp without whitespace'
+    ROOT=$(realpath -m -- "${CVA6_WORK_ROOT:-$SCRIPT_DIR/build}")
+    [[ "$ROOT" != / && "$ROOT" != *[[:space:]]* ]] || die 'CVA6_WORK_ROOT must be a dedicated build directory without whitespace'
     SOURCE=$(realpath -m "${CVA6_SRC:-$SCRIPT_DIR/cva6}")
     FESVR=$(realpath -m "${SPIKE_INSTALL_DIR:-$ROOT/fesvr}")
     RISCV=$(realpath -m "${RISCV:-$HOME/riscv}")
@@ -567,7 +565,7 @@ cpp_model() {
 buffer_output() {
     local output status=0
     # This fixed workload emits text. Capture validation through a blocking
-    # pipe, then check the log write: a transient /tmp write failure must not
+    # pipe, then check the log write: a transient write failure must not
     # silently discard individual commit records. Timed runs stay unbuffered.
     output=$("$@" 2>&1) || status=$?
     printf '%s\n' "$output" || return 1
@@ -728,6 +726,7 @@ main() {
     if [[ " $* " == *' --help '* || "$action" == help ]]; then
         echo 'Fixed CVA6 cv32a6_imac_sv32, 32x32 matmul, five repeats.'
         echo 'Use .build_all.sh to compile the simulators and .compare.sh to run the comparison.'
+        echo 'Defaults in this folder: ./cva6 for the checkout and ./build for artifacts.'
         echo 'Overrides: CVA6_SRC, CVA6_WORK_ROOT, RISCV, CVA6_CROSS_COMPILE, SPIKE_INSTALL_DIR.'
         echo 'Tools: HDLCPP, CPPHDL, CPPHDL_CXX, VERILATOR. Optional affinity: CVA6_CPU, CVA6_CPUS4, CVA6_CPUS8.'
         return
