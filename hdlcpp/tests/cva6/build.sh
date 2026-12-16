@@ -52,7 +52,7 @@ initialize() {
     [[ "$ROOT" != / && "$ROOT" != *[[:space:]]* ]] || die 'CVA6_WORK_ROOT must be a dedicated build directory without whitespace'
     SOURCE=$(realpath -m "${CVA6_SRC:-$SCRIPT_DIR/cva6}")
     FESVR=$(realpath -m "${SPIKE_INSTALL_DIR:-$ROOT/fesvr}")
-    RISCV=$(realpath -m "${RISCV:-$HOME/riscv}")
+    RISCV=$(realpath -m -- "${RISCV:-${RISCV_HOME:-$HOME/riscv}}")
     CXX=$(find_tool "${CPPHDL_CXX:-}" clang++ "$REPO/.conda/bin/clang++") || true
     HDLCPP=$(find_tool "${HDLCPP:-}" "$REPO/build/hdlcpp/Release/hdlcpp" "$REPO/build/hdlcpp/hdlcpp" "$REPO/hdlcpp/build/hdlcpp" hdlcpp) || true
     CPPHDL=$(find_tool "${CPPHDL:-}" "$REPO/build/Release/cpphdl" "$REPO/build/cpphdl" cpphdl) || true
@@ -252,7 +252,8 @@ prepare_elf() {
     cc=$(find_tool "${prefix}gcc") || true
     cxx=$(find_tool "${prefix}g++") || true
     [[ -n "$prefix" && -n "$cc" && -n "$cxx" ]] ||
-        die 'install an RV32-capable RISC-V GCC/G++ toolchain or set CVA6_CROSS_COMPILE'
+        die "no RV32-capable GCC/G++ found (toolchain search root $RISCV). Set RISCV_HOME or CVA6_CROSS_COMPILE."
+    printf 'CVA6 uses %s for the RV32 workload (RISCV_HOME or RISCV search root is %s)\n' "$cxx" "$RISCV"
     local common="$SOURCE/verif/tests/custom/common"
     local linker="$SOURCE/config/gen_from_riscv_config/linker/link.ld"
     local flags=(-O2 -static -mcmodel=medany -fvisibility=hidden -nostdlib -nostartfiles -ffreestanding -fno-builtin -msmall-data-limit=0 -march=rv32imac_zicsr_zifencei -mabi=ilp32)
@@ -298,14 +299,15 @@ verilator_model() {
     esac
     runtime=$(verilator_runtime)
     patch --output="$output/ariane_tb.cpp" "$SOURCE/corev_apu/tb/ariane_tb.cpp" "$SCRIPT_DIR/ariane-benchmark.patch"
-    # Use upstream's RTL source list and flags. Without Spike tandem, only
-    # FESVR is needed from the Spike build.
+    # Upstream's verilate target uses RISCV for host include and library paths.
+    # Use the FESVR prefix for both Make variables so the harness headers and
+    # the linked archive come from the same Spike build.
     cat > "$output/host.mk" <<EOF
 verilate_command := \$(subst corev_apu/tb/ariane_tb.cpp,$output/ariane_tb.cpp,\$(verilate_command))
 verilate_command := \$(subst -lfesvr -lriscv -ldisasm -lyaml-cpp,$FESVR/lib/libfesvr.a,\$(verilate_command))
 EOF
     stage "build-$mode" make -C "$SOURCE" -f Makefile -f "$output/host.mk" verilate \
-        "verilator=$VERILATOR" "VL_INC_DIR=$runtime/include" "SPIKE_INSTALL_DIR=$FESVR" \
+        "verilator=$VERILATOR" "VL_INC_DIR=$runtime/include" "RISCV=$FESVR" "SPIKE_INSTALL_DIR=$FESVR" \
         "ver-library=$output" target=cv32a6_imac_sv32 "verilator_threads=$threads" NUM_JOBS=1 \
         "CXX=$CXX" "LINK=$CXX" "USER_LDFLAGS=${HOST_RUNTIME_FLAGS[*]}" \
         TRACE_FAST= TRACE_COMPACT= PROFILE= DEBUG= SPIKE_TANDEM= spike-tandem=
@@ -727,7 +729,8 @@ main() {
         echo 'Fixed CVA6 cv32a6_imac_sv32, 32x32 matmul, five repeats.'
         echo 'Use .build_all.sh to compile the simulators and .compare.sh to run the comparison.'
         echo 'Defaults in this folder: ./cva6 for the checkout and ./build for artifacts.'
-        echo 'Overrides: CVA6_SRC, CVA6_WORK_ROOT, RISCV, CVA6_CROSS_COMPILE, SPIKE_INSTALL_DIR.'
+        echo 'RISCV_HOME selects the RV32 toolchain directory (default $HOME/riscv). RISCV takes precedence if set.'
+        echo 'Other overrides: CVA6_SRC, CVA6_WORK_ROOT, CVA6_CROSS_COMPILE, SPIKE_INSTALL_DIR.'
         echo 'Tools: HDLCPP, CPPHDL, CPPHDL_CXX, VERILATOR. Optional affinity: CVA6_CPU, CVA6_CPUS4, CVA6_CPUS8.'
         return
     fi

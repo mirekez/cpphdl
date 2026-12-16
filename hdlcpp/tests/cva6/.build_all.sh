@@ -11,6 +11,7 @@ for argument; do
             echo 'Usage: .build_all.sh [--all | --8threads] [--rebuild]'
             echo 'Build the CVA6 workload, HDLCPP conversion, and one- and four-thread simulators.'
             echo 'Defaults in this folder: ./cva6 for the checkout and ./build for artifacts.'
+            echo 'Set RISCV_HOME to the RV32 toolchain directory. RISCV takes precedence if set.'
             echo '--all also builds optimize-combs and default C++HDL.'
             echo '--8threads builds the eight-thread simulators.'
             echo '--rebuild rebuilds the conversion and simulators and discards partial backend objects.'

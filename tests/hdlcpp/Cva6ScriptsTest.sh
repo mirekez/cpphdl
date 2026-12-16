@@ -17,10 +17,11 @@ source "$FIXTURE/build.sh"
     mkdir -p "$fixture"
     cp "$FIXTURE/build.sh" "$fixture/"
     source "$fixture/build.sh"
-    unset CVA6_WORK_ROOT CVA6_SRC SPIKE_INSTALL_DIR
-    VERILATOR="$CXX" initialize
+    unset CVA6_WORK_ROOT CVA6_SRC SPIKE_INSTALL_DIR RISCV
+    RISCV_HOME="$TEST_ROOT/toolchain" VERILATOR="$CXX" initialize
     [[ "$ROOT" == "$fixture/build" && "$SOURCE" == "$fixture/cva6" ]]
     [[ "$TMPDIR" == "$ROOT/tmp" && -d "$TMPDIR" ]]
+    [[ "$RISCV" == "$TEST_ROOT/toolchain" ]]
 
     upstream="$TEST_ROOT/upstream"
     git init -q "$upstream"

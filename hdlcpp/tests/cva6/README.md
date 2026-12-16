@@ -37,7 +37,7 @@ for the upstream Makefile.
 | --- | --- |
 | `CVA6_SRC` | `./cva6` relative to this fixture |
 | `CVA6_WORK_ROOT` | `./build` relative to this fixture |
-| `RISCV` | `$HOME/riscv` |
+| `RISCV` or `RISCV_HOME` | `$HOME/riscv`. `RISCV` takes precedence when both are set. |
 | `CVA6_CROSS_COMPILE` | Find `riscv32-unknown-elf-` or `riscv64-unknown-elf-` under `$RISCV/bin` or on `PATH` |
 | `SPIKE_INSTALL_DIR` | FESVR built in the work root. An override must contain `include/fesvr/dtm.h` and `lib/libfesvr.a` |
 | `HDLCPP` | `build/hdlcpp/Release/hdlcpp`, `build/hdlcpp/hdlcpp`, `hdlcpp/build/hdlcpp`, or `PATH` |
@@ -49,7 +49,8 @@ for the upstream Makefile.
 A cross-compiler prefix can be a name on `PATH` or an absolute path such as
 `/opt/riscv/bin/riscv64-unknown-elf-`. The compiler must support
 `-march=rv32imac_zicsr_zifencei -mabi=ilp32`. The workload links statically
-using its own startup and runtime objects.
+using its own startup and runtime objects. The Verilator host build uses the
+headers and static archive from `SPIKE_INSTALL_DIR` together.
 
 ## Build and run separately
 
