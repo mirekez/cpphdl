@@ -134,12 +134,24 @@ make_with_sbt_retry() {
   return "$rc"
 }
 
+patch_conda_activation() {
+  local script="$1"
+  # Distribution installs can report /usr as base. Let Conda generate the
+  # shell code so activation works even when that prefix lacks conda.sh.
+  if grep -Fq 'source $(conda info --base)/etc/profile.d/conda.sh' "$script"; then
+    sed -i --follow-symlinks \
+      's@source \$(conda info --base)/etc/profile\.d/conda\.sh@{ __chipyard_conda_hook=$(CONDA_AUTO_ACTIVATE_BASE=false conda shell.bash hook) \&\& eval "$__chipyard_conda_hook" \&\& unset __chipyard_conda_hook; }@' \
+      "$script"
+  fi
+}
+
 source_chipyard_env() {
+  patch_conda_activation "$ROOT/env.sh"
   # Conda activation/deactivation hooks can reference unset CONDA_BACKUP_*
   # variables. Keep this script strict, but do not run conda hooks under nounset.
   set +u
   # shellcheck disable=SC1091
-  source env.sh
+  source "$ROOT/env.sh"
   set -u
   # Conda can leave another environment's bin directory ahead of the active one.
   export PATH="$ROOT/.conda-env/bin:$PATH"
@@ -403,6 +415,7 @@ patch_conda_setup() {
   sed -i 's/if \[ "$SYS_GLIBC" != "$DEFAULT_GLIBC" \]; then/if [ "$SYS_GLIBC" != "$DEFAULT_GLIBC" ] \&\& [ ! -f "$LOCKFILE" ]; then/' "$setup"
   # conda-lock 2.5.7 imports Python modules removed by Python 3.15.
   sed -i 's/\(conda create -y -p \$CONDA_LOCK_ENV_PATH -c conda-forge \)\(\$(grep\)/\1python=3.11 \2/' "$setup"
+  patch_conda_activation "$setup"
 }
 
 apply_local_fixes() {

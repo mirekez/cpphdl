@@ -139,6 +139,71 @@ class ReuseChipyardTest(unittest.TestCase):
         self.assertIn('build_simulator', result.stdout)
         self.assertFalse(self.log.exists())
 
+    def test_conda_activation_uses_hook_without_base_profile(self):
+        bin_dir = self.base / 'bin'
+        bin_dir.mkdir()
+        conda = bin_dir / 'conda'
+        conda.write_text('''#!/bin/bash
+case "$*" in
+    'info --base') echo /usr ;;
+    'shell.bash hook')
+        [[ "$CONDA_AUTO_ACTIVATE_BASE" == false ]] || exit 1
+        cat <<'HOOK'
+conda() {
+    if [[ $1 == activate ]]; then
+        printf '%s\\n' "$2" >> "$TEST_LOG"
+        export CONDA_PREFIX="$2"
+    else
+        command conda "$@"
+    fi
+}
+HOOK
+        ;;
+    *) exit 1 ;;
+esac
+''')
+        conda.chmod(0o755)
+        (self.source / 'conda-reqs').mkdir()
+        (self.source / 'conda-reqs/chipyard-base.yaml').write_text(
+            '- sysroot_linux-64=2.34\n')
+        (self.source / 'scripts').mkdir()
+        activate = 'source $(conda info --base)/etc/profile.d/conda.sh'
+        setup = self.source / 'scripts/build-setup.sh'
+        setup.write_text(f'''
+set -e
+{activate} &&
+conda activate "$PWD/.conda-lock-env"
+cat > env.sh <<'ENV'
+{activate}
+conda activate "$PWD/.conda-env"
+ENV
+''')
+        result = subprocess.run(
+            ['bash', '-c', '''
+source "$1"
+patch_conda_setup
+bash scripts/build-setup.sh
+source_chipyard_env
+[[ "$CONDA_PREFIX" == "$ROOT/.conda-env" ]]
+''', '_', str(self.product / SCRIPT.name)],
+            env={**self.env, 'PATH': str(bin_dir) + os.pathsep + self.env['PATH']},
+            text=True, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.log.read_text().splitlines(), [
+            str(self.source.resolve() / '.conda-lock-env'),
+            str(self.source.resolve() / '.conda-env'),
+        ])
+        env_file = self.source / 'env.sh'
+        self.assertNotIn('conda info --base', env_file.read_text())
+        env_file.write_text(f'{activate}\nconda activate "$PWD/.conda-env"\n')
+        result = subprocess.run(
+            ['bash', '-c', 'source "$1"; source_chipyard_env', '_',
+             str(self.product / SCRIPT.name)],
+            env={**self.env, 'PATH': str(bin_dir) + os.pathsep + self.env['PATH']},
+            text=True, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('conda info --base', env_file.read_text())
+
     def test_missing_environment_and_fesvr_are_prepared_once(self):
         (self.source / '.conda-env/bin/verilator').unlink()
         (self.source / '.conda-env/riscv-tools/lib/libfesvr.a').unlink()
