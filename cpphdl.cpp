@@ -2200,7 +2200,7 @@ struct MethodVisitor : public RecursiveASTVisitor<MethodVisitor>
         if (cpphdl::hls::isClocked(RD)) {
             mod->name = cpphdl::hls::clockedName(RD, mod->name);
             mod->parameters.clear();
-            for (const auto* field : RD->fields()) {
+            for (const auto* field : cpphdl::hls::clockedImplementation(RD)->fields()) {
                 if (field->getAccess() == AS_public)
                     putField(field->getType(), field->getNameAsString(), nullptr, hlp);
             }
