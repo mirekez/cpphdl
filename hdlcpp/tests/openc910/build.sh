@@ -221,7 +221,7 @@ verilator_build() {
     [[ -s "$output/Vtop_classes.mk" && -s "$output/Vtop__verFiles.dat" ]] || die 'Verilator generation is incomplete'
     # Keep compiled objects for retries and relink with the selected host runtimes.
     rm -f -- "$output/Vtop"
-    make -C "$output" -f "$SOURCE/smart_run/logical/tb/Makefile_obj" -j"$JOBS" \
+    make -C "$output" -f "$SOURCE/smart_run/logical/tb/Makefile_obj" -j"$threads" \
         "CXX=$compiler" "LINK=$compiler" "USER_LDFLAGS=${HOST_RUNTIME_FLAGS[*]} -Wl,--as-needed" \
         "USER_LDLIBS=$HOST_ATOMIC_FLAG" Vtop
     grep -Eq "::threads\(\) const \\{ return ${threads}; \\}" "$output/Vtop.cpp" || die 'wrong Verilator thread count'
@@ -367,7 +367,7 @@ native_build() {
     fi
     local sources=("$SCRIPT_DIR/run_cpphdl.cpp" "$SCRIPT_DIR/model_native.cpp" "$output/graph/"model.part.*.cpp)
     local objects=()
-    printf '%s\0' "${sources[@]}" | xargs -0 -P "$JOBS" -I '{}' bash -euc '
+    printf '%s\0' "${sources[@]}" | xargs -0 -P "$threads" -I '{}' bash -euc '
         source=$1
         output=$2
         shift 2

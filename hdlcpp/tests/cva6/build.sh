@@ -308,7 +308,7 @@ verilate_command := \$(subst -lfesvr -lriscv -ldisasm -lyaml-cpp,$FESVR/lib/libf
 EOF
     stage "build-$mode" make -C "$SOURCE" -f Makefile -f "$output/host.mk" verilate \
         "verilator=$VERILATOR" "VL_INC_DIR=$runtime/include" "RISCV=$FESVR" "SPIKE_INSTALL_DIR=$FESVR" \
-        "ver-library=$output" target=cv32a6_imac_sv32 "verilator_threads=$threads" NUM_JOBS=1 \
+        "ver-library=$output" target=cv32a6_imac_sv32 "verilator_threads=$threads" "NUM_JOBS=$threads" \
         "CXX=$CXX" "LINK=$CXX" "USER_LDFLAGS=${HOST_RUNTIME_FLAGS[*]}" \
         TRACE_FAST= TRACE_COMPACT= PROFILE= DEBUG= SPIKE_TANDEM= spike-tandem=
     grep -Eq "::threads\(\) const \\{ return ${threads}; \\}" "$output/Variane_testharness.cpp" ||
@@ -326,9 +326,21 @@ native_graph() {
     lanes=$(sed -n 's/.*__cpphdl_thread_count = \([0-9]*\);.*/\1/p' "$output/graph/model.h")
     [[ ${lanes:-1} == "$threads" ]] || die 'native graph emitted the wrong thread count'
     gawk -F '\t' '$4 ~ /\.dut\.i_sram\.i_tc_sram_wrapper\[0\]\.i_tc_sram\.sram$/ { if ($2!=64 || $3!=33554432) exit 1; print "#define CVA6_GRAPH_SRAM memory" $1; count++ } END { if(count!=1) exit 1 }' "$output/graph/memories.tsv" > "$output/native_memory.h"
-    "$CXX" -std=c++23 -O2 -g0 -I"$output/graph" -I"$output" -I"$ROOT/ordinary" -I"$REPO/include" -I"$FESVR/include" \
-        "$ROOT/ordinary/run_cpphdl_testharness.cpp" "$SCRIPT_DIR/run_native_graph_model.cpp" "$output/graph/"model.part.*.cpp \
-        "$FESVR/lib/libfesvr.a" "${HOST_RUNTIME_FLAGS[@]}" -pthread -Wl,-l:libatomic.a -o "$output/run"
+    local -a flags=(-std=c++23 -O2 -g0 -pthread -I"$output/graph" -I"$output" -I"$ROOT/ordinary"
+                    -I"$REPO/include" -I"$FESVR/include")
+    local -a sources=("$ROOT/ordinary/run_cpphdl_testharness.cpp" "$SCRIPT_DIR/run_native_graph_model.cpp"
+                     "$output/graph/"model.part.*.cpp)
+    local -a objects=()
+    local source_file
+    printf '%s\0' "${sources[@]}" | xargs -0 -P "$threads" -I '{}' bash -euc '
+        source_file=$1
+        output=$2
+        shift 2
+        exec "$@" -c "$source_file" -o "$output/${source_file##*/}.o"
+    ' bash '{}' "$output/graph" "$CXX" "${flags[@]}"
+    for source_file in "${sources[@]}"; do objects+=("$output/graph/${source_file##*/}.o"); done
+    "$CXX" "${objects[@]}" "$FESVR/lib/libfesvr.a" "${HOST_RUNTIME_FLAGS[@]}" \
+        -pthread -Wl,-l:libatomic.a -o "$output/run"
 }
 
 build_model() {

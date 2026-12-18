@@ -5,7 +5,7 @@ test_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 if [[ ${1:-} == --help ]]; then
     printf '%s\n' 'Compare CVA6, OpenC910, OpenTitan Ibex, VeeR EH2, Vortex and SERV at one, four and eight threads.'
     printf '%s\n' 'The report lists simulator compilation and workload run times separately and shared HDLCPP conversion once per design.'
-    printf '%s\n' 'Every comparison recompiles the simulators. Speedup uses the run times at the same thread count.'
+    printf '%s\n' 'Every comparison recompiles the simulators. C++ build jobs match each simulator’s reported thread count.'
     printf '%s\n' 'Use --earlgrey to run the full Earl Grey AES test for the OpenTitan comparison.'
     printf '%s\n' 'Use --8threads to run all six matrix-multiply comparisons at eight threads.'
     printf '%s\n' 'Use BENCH_THREADS for the four script-only benchmarks, BENCH_WORK_ROOT for the combined report, and the individual build overrides.'
@@ -36,7 +36,7 @@ collect_rows() {
             run_field=(fixture=="cva6" ? 4 : 3)
             count=split(counts, requested, " ")
         }
-        !detailed && NF==10 && $1==label { pairs[$2]=$0; next }
+        !detailed && NF==11 && $1==label { pairs[$2]=$0; next }
         detailed && $1=="hdlcpp" { conversion=$2; next }
         detailed && $1 ~ /^(verilator|cpphdl-native-graph)(-(4|8)threads)?$/ {
             threads=($1 ~ /-8threads$/ ? 8 : ($1 ~ /-4threads$/ ? 4 : 1))
@@ -69,7 +69,8 @@ collect_rows() {
                     speedup="-"
                     failed=1
                 }
-                print label, threads, value(cycles[threads, "verilator"]), shared,
+                native_threads=(native_check=="PASS" ? threads : "-")
+                print label, threads, native_threads, value(cycles[threads, "verilator"]), shared,
                     value(build[threads, "verilator"]), verilator_run,
                     value(build[threads, "native"]), native_run, speedup, status
             }
@@ -82,7 +83,7 @@ work=$(realpath -m "${BENCH_WORK_ROOT:-/tmp/hdlcpp-sv-$UID}")
 mkdir -p -- "$work"
 report_dir=$(mktemp -d "$work/comparison.XXXXXXXX")
 report=$report_dir/comparison.tsv
-printf 'Fixture\tThreads\tCycles\tHDLCPP conversion s\tVerilator compile s\tVerilator run s\tNative graph compile s\tNative graph run s\tSpeedup\tCheck\n' > "$report"
+printf 'Fixture\tVerilator threads\tNative graph threads\tCycles\tHDLCPP conversion s\tVerilator compile s\tVerilator run s\tNative graph compile s\tNative graph run s\tSpeedup\tCheck\n' > "$report"
 failed=0
 for fixture in cva6 openc910 opentitan veer-eh2 vortex serv; do
     log=$report_dir/$fixture.log

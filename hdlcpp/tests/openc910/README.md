@@ -64,8 +64,9 @@ using an existing validated Verilator reference, run
 Builds, generated sources, binaries and logs go to `./build` by default. Set
 `OPENC910_WORK_ROOT` to put them on another filesystem. The scripts monitor
 process-group resident memory and writable space, including the current user's
-tmpfs quota when available. Set `OPENC910_JOBS` to control parallel compilation
-and conversion jobs (default two). HDLCPP publishes metadata for each completed
+tmpfs quota when available. Simulator C++ builds use the simulator thread count
+as the build job limit. Set `OPENC910_JOBS` to control shared HDLCPP conversion
+and tool build jobs (default two). HDLCPP publishes metadata for each completed
 level before converting parent modules. Verilator intermediates are removed
 after successful validation.
 

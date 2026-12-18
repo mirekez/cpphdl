@@ -69,7 +69,8 @@ Use the same overrides for each command.
 Both `./.build_all.sh` and `./.compare.sh` accept `--all` to add C++HDL with
 `--optimize-combs` and default C++HDL. Every comparison rebuilds the workload,
 conversion, and simulators. Use `./.build_all.sh --rebuild` for a clean build
-without running the comparison. Compiler jobs are serial.
+without running the comparison. Verilator and native graph C++ builds use the
+simulator thread count as the build job limit.
 Run `./.compare.sh --8threads` to compare only the eight-thread simulators,
 or `./.build_all.sh --8threads` to build them. The comparison saves
 `comparison-8threads.tsv` and uses the eight-thread Verilator retirement trace.

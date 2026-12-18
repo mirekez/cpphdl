@@ -14,7 +14,7 @@ boot_images() (
     exec 9>&-
     cd "$source" || return
     local -a bazel=("$source/bazelisk.sh" "--output_user_root=$work/bazel")
-    local -a build=(build "--jobs=$jobs" "--symlink_prefix=$work/bazel-links/"
+    local -a build=(build "--jobs=$threads" "--symlink_prefix=$work/bazel-links/"
                     --action_env=PATH --action_env=LD_LIBRARY_PATH)
     if [[ "$action" == compare ]]; then
         "${bazel[@]}" clean || return
@@ -261,7 +261,7 @@ CPP
 }
 
 compile_reference() {
-    "$verilator" --cc --exe --build -j "$jobs" --threads "$threads" \
+    "$verilator" --cc --exe --build --verilate-jobs 1 --build-jobs "$threads" --threads "$threads" \
         --top-module "$chip" --prefix Vbenchmark --Mdir "$run/verilator" \
         --preproc-token-limit 800000 -Wno-fatal -CFLAGS '-O2 -std=c++17' \
         -LDFLAGS '-static-libstdc++ -static-libgcc' "$run/reference.v" "$run/runner.cpp"
@@ -289,8 +289,10 @@ PY
     stage emit-graph ./lower scheduled.graph model.h 512 "$threads" memories.tsv 32 --owned-memories
     python3 "$prepare" loader memory-images.tsv memories.tsv boot-load.h
     local -a files=("$run/runner.cpp" "$run/"model.part.*.cpp) objects=()
-    local file
-    printf '%s\0' "${files[@]}" | xargs -0 -P "$jobs" -I '{}' bash -euc '
+    local file workers
+    workers=$(native_worker_count)
+    printf 'Native graph workers and C++ compile jobs: %s (requested %s)\n' "$workers" "$threads"
+    printf '%s\0' "${files[@]}" | xargs -0 -P "$workers" -I '{}' bash -euc '
         source_file=$1
         shift
         exec "$@" -c "$source_file" -o "$source_file.o"
@@ -302,21 +304,21 @@ PY
 )
 
 main() {
-    local action=${1:-help} threads=${BENCH_THREADS:-1} jobs=${BENCH_JOBS:-4}
+    local action=${1:-help} threads=${BENCH_THREADS:-1}
     if [[ ${2:-} == --help ]]; then action=help; fi
     case "$action" in
         help|--help)
             printf '%s\n' 'Usage earlgrey.sh {verilator|native|all|compare}' \
                 'OpenTitan Earl Grey full chip with the upstream AES smoke test.' \
                 'Tools: FUSESOC (lowRISC ot-0.5.dev0 with Edalize 0.4.0), YOSYS (Slang), VERILATOR, HDLCPP, CPPHDL_CXX, srec_cat.' \
-                'Overrides: BENCH_WORK_ROOT, BENCH_THREADS, BENCH_JOBS, BENCH_CPUS.'
+                'Overrides: BENCH_WORK_ROOT, BENCH_THREADS, BENCH_CPUS.'
             return ;;
         verilator|native|all|compare) ;;
         *) die "unknown action $action" ;;
     esac
     (( $# == 1 )) || die 'expected one action'
     if [[ "$action" == compare ]]; then export CCACHE_DISABLE=1 OBJCACHE=; fi
-    [[ "$threads" =~ ^[1-9][0-9]*$ && "$jobs" =~ ^[1-9][0-9]*$ ]] || die 'thread and job counts must be positive integers'
+    [[ "$threads" =~ ^[1-9][0-9]*$ ]] || die 'thread count must be a positive integer'
     local repo work source run prepare yosys fusesoc verilator hdlcpp cxx backend started
     repo=$(cd "$script_dir/../../.." && pwd)
     work=$(realpath -m "${BENCH_WORK_ROOT:-/tmp/hdlcpp-sv-$UID}/$project")
