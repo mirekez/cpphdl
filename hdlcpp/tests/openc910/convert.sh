@@ -8,6 +8,7 @@ HDLCPP=$(hdlcpp_tool)
 converter_digest=$(sha256sum "$HDLCPP")
 printf 'HDLCPP executable %s\nHDLCPP SHA-256 %s\n' "$(realpath -- "$HDLCPP")" "${converter_digest%% *}"
 OUT="$ROOT/ordinary"
+if [[ ${OPENC910_REBUILD:-0} == 1 && -e "$OUT" ]]; then rm -r -- "$OUT"; fi
 mkdir -p "$OUT/input" "$OUT/rtl" "$OUT/generated" "$OUT/logs" "$OUT/meta"
 export HDLCPP_DEFINES=VERILATOR,NO_DUMP
 export HDLCPP_INCLUDE_DIRS="$SOURCE/C910_RTL_FACTORY/gen_rtl/cpu/rtl:$SOURCE/C910_RTL_FACTORY/gen_rtl/mmu/rtl:$SOURCE/smart_run/logical/tb"
@@ -78,11 +79,13 @@ gawk -F '\t' -v level_file="$OUT/levels.tsv" '
         if(visited[file]++) return;
         print file " " file;
         level[file]=0;
-        for(child in children[file]) {
-            if(child ~ /^missing:/) {print child > "/dev/stderr"; bad=1; continue}
-            if(child!=file) {
-                print child " " file; visit(child);
-                if(level[file]<=level[child]) level[file]=level[child]+1;
+        if (file in children) {
+            for(child in children[file]) {
+                if(child ~ /^missing:/) {print child > "/dev/stderr"; bad=1; continue}
+                if(child!=file) {
+                    print child " " file; visit(child);
+                    if(level[file]<=level[child]) level[file]=level[child]+1;
+                }
             }
         }
         print level[file] "\t" file > level_file;

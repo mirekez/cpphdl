@@ -67,8 +67,9 @@ demand. `./.build_cva6_hdlcpp.sh` can also build that conversion separately.
 Use the same overrides for each command.
 
 Both `./.build_all.sh` and `./.compare.sh` accept `--all` to add C++HDL with
-`--optimize-combs` and default C++HDL. `--rebuild` regenerates the conversion
-and starts with empty simulator object caches. Compiler jobs are serial.
+`--optimize-combs` and default C++HDL. Every comparison rebuilds the workload,
+conversion, and simulators. Use `./.build_all.sh --rebuild` for a clean build
+without running the comparison. Compiler jobs are serial.
 Run `./.compare.sh --8threads` to compare only the eight-thread simulators,
 or `./.build_all.sh --8threads` to build them. The comparison saves
 `comparison-8threads.tsv` and uses the eight-thread Verilator retirement trace.
@@ -78,8 +79,6 @@ or `./.build_all.sh --8threads` to build them. The comparison saves
 The comparison writes `comparison.tsv` and `conversion-time.txt` under the
 work root. The build times for individual simulators include backend lowering,
 compilation and linking. The shared HDLCPP conversion time is recorded once.
-Cached builds retain their recorded times, and a resumed build reports the
-time of the successful attempt.
 
 The host timing patch measures the work loop after reset and ELF loading.
 Both simulators use the same ELF and must return checksum `0xe33a45c5`.

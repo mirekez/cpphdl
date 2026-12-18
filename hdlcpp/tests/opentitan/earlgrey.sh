@@ -13,8 +13,13 @@ boot_images() (
     # The parent holds the workspace lock. Bazel's server can outlive the run.
     exec 9>&-
     cd "$source" || return
-    local -a bazel=("$source/bazelisk.sh" "--output_user_root=$work/bazel" build
-                    "--jobs=$jobs" "--symlink_prefix=$work/bazel-links/" --action_env=PATH --action_env=LD_LIBRARY_PATH)
+    local -a bazel=("$source/bazelisk.sh" "--output_user_root=$work/bazel")
+    local -a build=(build "--jobs=$jobs" "--symlink_prefix=$work/bazel-links/"
+                    --action_env=PATH --action_env=LD_LIBRARY_PATH)
+    if [[ "$action" == compare ]]; then
+        "${bazel[@]}" clean || return
+        build+=(--noremote_accept_cached --noremote_upload_local_results --disk_cache=)
+    fi
     # Export only the firmware from the actual upstream test rule. This avoids
     # compiling the host-side OpenTitan tool and a second Verilator binary.
     local rule=rules/opentitan/cc.bzl backup=$run/upstream-cc.bzl
@@ -25,11 +30,11 @@ boot_images() (
     trap 'exit 130' INT
     trap 'exit 143' TERM
     python3 "$prepare" firmware "$rule" || return
-    "${bazel[@]}" --define DISABLE_VERILATOR_BUILD=true --output_groups=hdlcpp_firmware \
+    "${bazel[@]}" "${build[@]}" --define DISABLE_VERILATOR_BUILD=true --output_groups=hdlcpp_firmware \
         //sw/device/tests:aes_smoketest_sim_verilator || return
     cp -- "$work/bazel-links/bin/$output" "$run/images/flash0.vmem" || return
     cp -- "$backup" "$rule" || return
-    "${bazel[@]}" --output_groups=sim_verilator_vmem //sw/device/lib/testing/test_rom:test_rom || return
+    "${bazel[@]}" "${build[@]}" --output_groups=sim_verilator_vmem //sw/device/lib/testing/test_rom:test_rom || return
     cp -- "$work/bazel-links/bin/sw/device/lib/testing/test_rom/test_rom_sim_verilator.39.scr.vmem" "$run/images/rom.vmem" || return
 
     # Use the Earl Grey 1.0.0 simulation OTP from the upstream development bundle.
@@ -310,8 +315,9 @@ main() {
         *) die "unknown action $action" ;;
     esac
     (( $# == 1 )) || die 'expected one action'
+    if [[ "$action" == compare ]]; then export CCACHE_DISABLE=1 OBJCACHE=; fi
     [[ "$threads" =~ ^[1-9][0-9]*$ && "$jobs" =~ ^[1-9][0-9]*$ ]] || die 'thread and job counts must be positive integers'
-    local repo work source run prepare yosys fusesoc verilator hdlcpp cxx backend
+    local repo work source run prepare yosys fusesoc verilator hdlcpp cxx backend started
     repo=$(cd "$script_dir/../../.." && pwd)
     work=$(realpath -m "${BENCH_WORK_ROOT:-/tmp/hdlcpp-sv-$UID}/$project")
     [[ "$work" != *[[:space:]]* ]] || die 'benchmark work path must have no whitespace'
@@ -340,8 +346,16 @@ main() {
     stage boot-images boot_images
     stage normalize-rtl normalize_chip
     write_runner
-    if [[ "$action" != native ]]; then stage build-verilator compile_reference; fi
-    if [[ "$action" != verilator ]]; then compile_graph; fi
+    if [[ "$action" != native ]]; then
+        started=$EPOCHREALTIME
+        stage build-verilator compile_reference
+        record_build_time "$started" "$run/verilator.build-seconds"
+    fi
+    if [[ "$action" != verilator ]]; then
+        started=$EPOCHREALTIME
+        compile_graph
+        record_build_time "$started" "$run/native.build-seconds"
+    fi
     if [[ "$action" == compare ]]; then
         compare_binaries
         for backend in verilator native; do

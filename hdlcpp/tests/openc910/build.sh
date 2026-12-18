@@ -208,6 +208,7 @@ verilator_build() {
     fi
     compiler=$(host_cxx)
     threads=$(simulation_threads "$mode")
+    if [[ ${OPENC910_REBUILD:-0} == 1 && -e "$output" ]]; then rm -r -- "$output"; fi
     mkdir -p "$output"
     # smart.fl uses paths relative to a child of smart_run.
     cd "$SOURCE/smart_run/logical"
@@ -250,7 +251,7 @@ native_pch_stamp() {
 native_pch() {
     local output="$ROOT/ordinary-pch" signature previous= level header started=$EPOCHREALTIME
     signature=$(native_pch_signature)
-    if [[ -s "$output/model.pch" && -f "$ROOT/stamps/native-pch" ]] &&
+    if [[ ${OPENC910_REBUILD:-0} != 1 && -s "$output/model.pch" && -f "$ROOT/stamps/native-pch" ]] &&
        [[ $(head -1 "$ROOT/stamps/native-pch") == "$signature" ]] &&
        tail -n +2 "$ROOT/stamps/native-pch" | sha256sum --check --status; then
         echo 'Reusing verified native frontend cache'
@@ -273,7 +274,7 @@ native_pch() {
         } > "$header"
         imported=()
         [[ -z "$previous" ]] || imported=(-include-pch "$previous")
-        echo "Native frontend cache: dependency level $level"
+        echo "Building native precompiled headers for dependency level $level"
         "$CXX" "${flags[@]}" "${imported[@]}" -x c++-header "$header" -o "$header.pch"
         previous="$header.pch"
     done < <(cut -f1 "$ROOT/ordinary/levels.tsv" | uniq)
@@ -296,7 +297,7 @@ native_frontend() {
     sha256sum --check --status "$ROOT/stamps/hdlcpp" ||
         die 'run .build_openc910_hdlcpp.sh to generate the C++ RTL'
     signature=$(native_graph_signature)
-    if [[ -s "$output/model.graph" && -f "$ROOT/stamps/native-frontend" ]] &&
+    if [[ ${OPENC910_REBUILD:-0} != 1 && -s "$output/model.graph" && -f "$ROOT/stamps/native-frontend" ]] &&
        [[ $(head -1 "$ROOT/stamps/native-frontend") == "$signature" ]] &&
        tail -n +2 "$ROOT/stamps/native-frontend" | sha256sum --check --status; then
         echo 'Reusing verified native hardware graph'
@@ -305,8 +306,8 @@ native_frontend() {
     native_pch
     [[ ! -e "$output" ]] || rm -r -- "$output"
     mkdir -p "$output"
-    # Thread partitioning belongs to the standard graph emitter. Lower the same
-    # C++ hierarchy once for all thread counts, retaining its RAMs and operators.
+    # Thread partitioning belongs to the standard graph emitter. The frontend
+    # lowers the C++ hierarchy while retaining its RAMs and operators.
     CPPHDL_GRAPH_PROGRESS=1 "$cpphdl" --lower-cpp-graph "$SCRIPT_DIR/native_graph_top.cpp" \
         "$output/model.graph" elaboration_root --final-native -- -std=c++23 \
         -I"$REPO/include" -DSYNTHESIS -w -I"$ROOT/ordinary" \
@@ -334,8 +335,7 @@ native_build() {
     mkdir -p "$output"
     [[ ! -e "$output/graph" ]] || rm -r -- "$output/graph"
     mkdir -p "$output/graph"
-    # The native builds use the standard graph emitter. They share the
-    # serialized frontend graph and generate separate worker schedules.
+    # The standard graph emitter generates the worker schedule for this build.
     local split_chunks=64 emitter_flags=()
     if [[ ${OPENC910_MEMOIZE_DELTAS:-1} == 0 ]]; then
         emitter_flags+=(--no-memoize-deltas)

@@ -155,20 +155,36 @@ run_benchmark_binary() {
     printf 'BENCH_PASS\n'
 }
 
+record_build_time() {
+    LC_ALL=C awk -v start="$1" -v end="$EPOCHREALTIME" 'BEGIN {printf "%.6f\n", end-start}' > "$2"
+}
+
+read_build_time() {
+    if [[ -s "$1" ]]; then cat -- "$1"; else printf '%s\n' -; fi
+}
+
 write_comparison() {
     cmp "$run/verilator.result" "$run/native.result" || die 'backend results differ'
     local cycles
     cycles=$(sed -nE 's/^BENCH_RESULT cycles=([0-9]+) .*/\1/p' "$run/native.result")
     [[ "$cycles" =~ ^[1-9][0-9]*$ ]] || die 'missing cycle count'
-    awk -v fixture="${report_fixture:-$project}" -v threads="$threads" -v cycles="$cycles" '
+    local verilator_build native_build
+    verilator_build=$(read_build_time "$run/verilator.build-seconds")
+    native_build=$(read_build_time "$run/native.build-seconds")
+    LC_ALL=C awk -v fixture="${report_fixture:-$project}" -v threads="$threads" -v cycles="$cycles" \
+        -v conversion="${1:--}" -v verilator_build="$verilator_build" -v native_build="$native_build" '
         FNR==NR { baseline=$2; next }
         baseline>0 && $2>0 {
-            printf "%s\t%s\t%s\t%.9f\t%.9f\t%.3fx\tPASS\n", fixture, threads, cycles, baseline, $2, baseline/$2
+            printf "%s\t%s\t%s\t%s\t%s\t%.9f\t%s\t%.9f\t%.3fx\tPASS\n",
+                fixture, threads, cycles, conversion, verilator_build, baseline, native_build, $2, baseline/$2
             ok=1
         }
         END { exit !ok }
     ' "$run/verilator.seconds" "$run/native.seconds" > "$run/comparison.tsv"
-    awk -F '\t' '{printf "%s threads: Verilator %.6f s, native graph %.6f s, speedup %s\n", $2, $4, $5, $6}' "$run/comparison.tsv"
+    LC_ALL=C awk -F '\t' '{
+        printf "%s threads: Verilator build %s s, run %.6f s. Native graph build %s s, run %.6f s. Speedup %s\n",
+            $2, $5, $6, $7, $8, $9
+    }' "$run/comparison.tsv"
 }
 
 compare_binaries() {
@@ -193,7 +209,7 @@ prepare_benchmark() {
 
 build_conversion() {
     (( !conversion_ready )) || return 0
-    local hdlcpp signature stamp="$fixture/hdlcpp.built"
+    local hdlcpp signature started stamp="$fixture/hdlcpp.built"
     hdlcpp=$(find_tool "${HDLCPP:-}" "$repo/build/hdlcpp/hdlcpp" "$repo/build/hdlcpp/Release/hdlcpp" \
         "$repo/hdlcpp/build/hdlcpp" hdlcpp)
     signature=$(stat -Lc '%n %s %y' "$hdlcpp")
@@ -201,17 +217,20 @@ build_conversion() {
     cd "$run"
     if (( rebuild )) || [[ ! -s "$fixture/model.graph" || ! -f "$stamp" || $(<"$stamp") != "$signature" ]]; then
         if [[ -e model.next.graph ]]; then unlink model.next.graph; fi
+        started=$EPOCHREALTIME
         stage hdlcpp "$hdlcpp" --native-graph --single-unit --top benchmark \
             --output "$fixture/model.next.graph" -f "$fixture/sources.f"
         [[ -s "$fixture/model.next.graph" ]] || die 'HDLCPP did not emit a graph'
+        if [[ -e "$stamp" ]]; then unlink "$stamp"; fi
         mv -- "$fixture/model.next.graph" "$fixture/model.graph"
+        record_build_time "$started" "$fixture/hdlcpp.build-seconds"
         printf '%s\n' "$signature" > "$stamp"
     fi
     conversion_ready=1
 }
 
 build_benchmark_backend() {
-    local backend=$1 binary tool signature cxx verilator
+    local backend=$1 binary tool signature cxx verilator started
     case "$backend" in
         verilator)
             verilator=$(find_tool "${VERILATOR:-}" "$repo/.conda/bin/verilator" verilator)
@@ -238,6 +257,7 @@ build_benchmark_backend() {
     if [[ -e "$backend.built" ]]; then unlink "$backend.built"; fi
     cp -- "$fixture/runner.cpp" "$fixture/simulator.h" "$fixture/sources.f" .
     if [[ -f "$fixture/workload.h" ]]; then cp -- "$fixture/workload.h" .; fi
+    started=$EPOCHREALTIME
     if [[ "$backend" == verilator ]]; then
         if [[ -d verilator ]]; then find verilator -mindepth 1 -delete; fi
         stage build-verilator compile_verilator
@@ -245,6 +265,7 @@ build_benchmark_backend() {
         compile_native
     fi
     [[ -x "$binary" ]] || die "$backend did not produce a simulator"
+    record_build_time "$started" "$backend.build-seconds"
     printf '%s\n' "$signature" > "$backend.built"
 }
 
@@ -265,7 +286,8 @@ benchmark_help() {
         'Build and run wrappers select one backend and thread count.' \
         'build.sh prepare | build <backend> | run <backend> | build-all | compare' \
         'Backends: hdlcpp, verilator and cpphdl-native-graph (add -4threads or -8threads to the simulators).' \
-        '--8threads selects eight threads for build-all or compare. --rebuild forces recompilation.' \
+        '--8threads selects eight threads for build-all or compare. Comparisons always rebuild.' \
+        'Use --rebuild to force recompilation in the separate build scripts.' \
         'Tools: VERILATOR, HDLCPP, CPPHDL_CXX, CROSS_COMPILE.' \
         'Overrides: BENCH_WORK_ROOT, BENCH_THREADS, BENCH_JOBS, BENCH_CPUS.' \
         'BENCH_THREADS selects a single comparison and limits requested native graph workers.'
@@ -293,7 +315,10 @@ benchmark_main() {
             shift ;;
         verilator|native|all) thread_counts=("${BENCH_THREADS:-1}") ;;
         build-all) thread_counts=(1 4) ;;
-        compare) thread_counts=(1 4 8) ;;
+        compare)
+            thread_counts=(1 4 8)
+            rebuild=1
+            export CCACHE_DISABLE=1 OBJCACHE= ;;
         prepare) ;;
         *) die "unknown action $action" ;;
     esac
@@ -315,7 +340,7 @@ benchmark_main() {
         [[ "$threads" =~ ^[1-9][0-9]*$ ]] || die 'thread count must be a positive integer'
     done
     [[ "$jobs" =~ ^[1-9][0-9]*$ ]] || die 'job count must be a positive integer'
-    local test_dir repo work source fixture run fixture_id report reference=
+    local test_dir repo work source fixture run fixture_id report reference= conversion_seconds
     test_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
     repo=$(cd "$test_dir/../.." && pwd)
     work=$(realpath -m "${BENCH_WORK_ROOT:-/tmp/hdlcpp-sv-$UID}/$project")
@@ -337,12 +362,15 @@ benchmark_main() {
         run_benchmark_backend "$backend"
         return
     fi
-    if [[ "$action" == prepare ]] && (( rebuild )) && [[ -f "$fixture/prepared" ]]; then
+    if (( rebuild )) && [[ ( "$action" == prepare || "$action" == compare ) && -f "$fixture/prepared" ]]; then
         unlink "$fixture/prepared"
     fi
     prepare_benchmark
     if [[ "$action" == prepare ]]; then return; fi
-    if [[ "$action" == compare ]]; then report=$(mktemp "$fixture/comparison.XXXXXXXX.tsv"); fi
+    if [[ "$action" == compare ]]; then
+        report=$(mktemp "$fixture/comparison.XXXXXXXX.tsv")
+        printf 'BENCH_REPORT %s\n' "$report"
+    fi
     for threads in "${thread_counts[@]}"; do
         case "$action" in
             build)
@@ -359,11 +387,12 @@ benchmark_main() {
                 cmp "$reference" "$run/verilator.result" || die 'Verilator results differ across thread counts'
             fi
             reference="$run/verilator.result"
-            write_comparison
+            conversion_seconds=-
+            if [[ "$threads" == "${thread_counts[0]}" ]]; then
+                conversion_seconds=$(read_build_time "$fixture/hdlcpp.build-seconds")
+            fi
+            write_comparison "$conversion_seconds"
             cat "$run/comparison.tsv" >> "$report"
         fi
     done
-    if [[ "$action" == compare ]]; then
-        printf 'BENCH_REPORT %s\n' "$report"
-    fi
 }

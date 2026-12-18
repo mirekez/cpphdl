@@ -259,7 +259,7 @@ prepare_elf() {
     local flags=(-O2 -static -mcmodel=medany -fvisibility=hidden -nostdlib -nostartfiles -ffreestanding -fno-builtin -msmall-data-limit=0 -march=rv32imac_zicsr_zifencei -mabi=ilp32)
     local includes=(-I"$common" -I"$SOURCE/verif/tests/custom/env" -I"$SOURCE/verif/sim/dv/user_extension")
     signature=$({ declare -f prepare_elf; printf '%s\n' "$SOURCE" "$CVA6_REVISION"; sha256sum "$cc" "$cxx" "$SCRIPT_DIR/matrix_multiply_large.cpp" "$SCRIPT_DIR/matrix_runtime.c"; } | sha256sum | cut -d ' ' -f1)
-    if [[ -f "$ROOT/stamps/elf" && $(head -1 "$ROOT/stamps/elf") == "$signature" ]] &&
+    if [[ ${CVA6_REBUILD:-0} != 1 && -f "$ROOT/stamps/elf" && $(head -1 "$ROOT/stamps/elf") == "$signature" ]] &&
         tail -n +2 "$ROOT/stamps/elf" | sha256sum --check --status; then
         echo 'matmul ELF: verified cached build'
         return
