@@ -207,17 +207,14 @@ inline bool VerilatorCompileValidReady(std::string cpp_name, std::string top, st
     std::filesystem::copy_file("generated/Predef_pkg.sv", folder_name + "/Predef_pkg.sv", std::filesystem::copy_options::overwrite_existing);
     std::filesystem::copy_file("generated/" + top + ".sv", folder_name + "/" + top + ".sv", std::filesystem::copy_options::overwrite_existing);
 
-    std::ignore = std::system((std::string("gawk -i inplace '{ if ($0 ~ /parameter/) count++; if (count == 1 && $0 !~ /=/") +
-        " ) sub(/^.*parameter +[^ ]+/, \"& = " + std::to_string(datawidth) + "\"); print }' " +
-        folder_name + "/" + top + ".sv").c_str());
-
     // Probe the same compiler that the generated Verilator makefile will use.
     const std::string verilator_cxx_raw = VerilatorCxx();
     const std::string compiler_params = VerilatorCompilerParams(verilator_cxx_raw);
-    SystemEcho((std::string("cd ") + folder_name +
+    if (SystemEcho((std::string("cd ") + folder_name +
         "; verilator -cc Predef_pkg.sv " + top + ".sv --exe " + cpp_name + " --top-module " + top +
+        " -GDATAWIDTH=" + std::to_string(datawidth) +
         " --Wno-fatal --CFLAGS \"-DVERILATOR -I../../../../include -DVERILATOR_MODEL=V" + top + " " +
-        model_define + " " + compiler_params + "\"").c_str());
+        model_define + " " + compiler_params + "\"").c_str()) != 0) return false;
     const std::string verilator_cxx = ToolShellQuoteString(verilator_cxx_raw);
     return SystemEcho((std::string("cd ") + folder_name + "/obj_dir" +
         "; make -j4 -f V" + top + ".mk CXX=" + verilator_cxx + " LINK=\"" + verilator_cxx + " -L$CONDA_PREFIX/lib -static-libstdc++ -static-libgcc\"").c_str()) == 0;

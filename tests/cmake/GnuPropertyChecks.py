@@ -63,7 +63,7 @@ endif()
 add_custom_target(hls_tests)
 add_hls_native(hls_probe Libcxx.cpp)
 add_executable(post_link plain.cpp)
-cpphdl_strip_gnu_property_after_build(post_link)
+cpphdl_strip_test_executable_properties()
 ''')
 
         def configure(mode, success=True):

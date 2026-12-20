@@ -69,7 +69,6 @@ bash ./hdlcpp/setup_slang.sh
 
 cmake -S . -B build \
   -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_CXX_FLAGS_RELEASE='-O1 -DNDEBUG -g0' \
   -DCPPHDL_BUILD_HDLCPP=ON \
   -DCPPHDL_BUILD_EXAMPLES_TESTS=OFF \
   -DCPPHDL_BUILD_LIB_TESTS=OFF \
@@ -88,12 +87,6 @@ With Unix Makefiles or Ninja, the executables are:
 build/cpphdl
 build/hdlcpp/hdlcpp
 ```
-
-Multi-configuration generators place them in `build/Release/cpphdl` and
-`build/hdlcpp/Release/hdlcpp`. The commands above select only the converter
-targets; they do not run FPGA builds or RTL simulation tests. `-O1` keeps
-conversion optimized while limiting compiler memory use, and `-j2` limits
-concurrent compilation jobs.
 
 Shared RTL buffering, memory and math implementations live in [lib/](lib/README.md), with
 embedded native C++ and Verilator tests. `CPPHDL_BUILD_LIB_TESTS` enables their
@@ -129,7 +122,6 @@ From the cpphdl repository root:
 bash ./hdlcpp/setup_slang.sh
 cmake -S hdlcpp -B build-hdlcpp \
   -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_CXX_FLAGS_RELEASE='-O1 -DNDEBUG -g0' \
   -DCMAKE_CXX_COMPILER="$(command -v g++)"
 cmake --build build-hdlcpp --config Release --target hdlcpp -j2
 ```

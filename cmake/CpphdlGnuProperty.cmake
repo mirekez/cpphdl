@@ -31,3 +31,18 @@ function(cpphdl_strip_gnu_property_after_build target)
       VERBATIM)
   endif()
 endfunction()
+
+# CMake links these executables directly, bypassing TestCompiler.sh.
+# Call in the defining test directory after all targets have been added.
+function(cpphdl_strip_test_executable_properties)
+  if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+    return()
+  endif()
+  get_property(targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+  foreach(target IN LISTS targets)
+    get_target_property(type "${target}" TYPE)
+    if(type STREQUAL "EXECUTABLE")
+      cpphdl_strip_gnu_property_after_build("${target}")
+    endif()
+  endforeach()
+endfunction()

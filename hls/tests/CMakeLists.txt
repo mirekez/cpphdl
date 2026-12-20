@@ -529,3 +529,5 @@ if(HLS_VERILATOR)
             LABELS "hls;openmp;retiming;memory")
     endforeach()
 endif()
+
+cpphdl_strip_test_executable_properties()

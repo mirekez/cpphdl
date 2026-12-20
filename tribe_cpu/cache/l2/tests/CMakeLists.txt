@@ -37,3 +37,5 @@ foreach(src ${TRIBE_L2_CACHE_TEST_SOURCES})
     )
     set_tests_properties(${target_name} PROPERTIES TIMEOUT 60)
 endforeach()
+
+cpphdl_strip_test_executable_properties()

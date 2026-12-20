@@ -41,8 +41,19 @@ graph = lower('Infrastructure', r'''
 module Infrastructure(input clk, slow, reset, write,
     input [1:0] address, input [31:0] data,
     output reg [31:0] value, output [31:0] read_data, result,
-    output full, output reg [7:0] async_value);
+    output full, output reg [7:0] async_value,
+    output [7:0] partial_data, dual_data);
     reg [31:0] memory [0:3];
+    reg [7:0] partial_ram [0:3], dual_ram [0:3];
+    assign partial_data = partial_ram[address];
+    assign dual_data = dual_ram[address];
+    always @(posedge clk) begin
+        if (write) partial_ram[address] <= data[7:0];
+        else partial_ram[address][3:0] <= data[3:0];
+        if (write) dual_ram[address] <= data[7:0];
+    end
+    always @(posedge slow)
+        if (!write) dual_ram[address] <= ~data[7:0];
     reg [31:0] scratch, temporary;
     reg reset_n;
     wire is_full = address == 3;
@@ -90,6 +101,7 @@ int main() {
     cpphdl_native::Model model;
 #endif
     uint32_t memory[4]{},value=0; unsigned counter=0;
+    uint8_t partial[4]{}, dual[4]{};
     bool oldClock=false,oldSlow=false,reset_n=false;
     for(unsigned i=0;i<1024;++i) {
         bool clock=(i/2)%2,slow=(i/13)%2,reset=i%93<8,write=(i/7)%2;
@@ -102,7 +114,10 @@ int main() {
         model.step();
 #endif
         if(slow&&!oldSlow)counter=reset_n?(counter+1)&255:0;
+        if(slow&&!oldSlow&&!write)dual[address]=uint8_t(~data);
         if(clock&&!oldClock) {
+            partial[address]=write?uint8_t(data):uint8_t((partial[address]&0xf0)|(data&15));
+            if(write)dual[address]=uint8_t(data);
             value=reset?0:(data^53)+3;
             if(reset)for(auto& word:memory)word=0;
             else if(write)memory[address]=data;
@@ -115,6 +130,7 @@ int main() {
 #define OUT(name) model.name[0]
 #endif
         assert(OUT(value)==value && OUT(read_data)==memory[address]);
+        assert(OUT(partial_data)==partial[address] && OUT(dual_data)==dual[address]);
         assert(OUT(result)==((data+7)^19) && OUT(full)==(address==3));
         assert(OUT(async_value)==counter);
         oldClock=clock;oldSlow=slow;
@@ -147,17 +163,9 @@ assert(m.__external_0_a[0]==i && m.b[0]==(i^53)); } }
 run('external-run-build', [*flags, external_runner, '-o', work / 'external-run'])
 run('external-run', [work / 'external-run'])
 
-lower('Partial', '''module Partial(input clk, input [1:0] a, output [7:0] q);
-reg [7:0] ram[4]; always @(posedge clk) ram[a][3:0] <= 4'b1;
-assign q=ram[a]; endmodule''', expected_error='partial RAM row writes')
 lower('Retained', '''module Retained(input [7:0] a, output [7:0] q);
 function [7:0] f(input [7:0] x); reg [7:0] old; old=old+x; f=old; endfunction
 assign q=f(a); endmodule''', expected_error='reads storage before defining')
-lower('MultipleWriters', '''module MultipleWriters(input clk, other, input [1:0] a,
-output [7:0] q); reg [7:0] ram[4];
-always @(posedge clk) ram[a] <= 8'd1;
-always @(posedge other) ram[a] <= 8'd2;
-assign q=ram[a]; endmodule''', expected_error='multiple writing processes')
 lower('PersistentInitializer', '''module PersistentInitializer(input [7:0] a, output [7:0] q);
 function [7:0] f(input [7:0] x); reg [7:0] previous=1; previous=previous+x; f=previous; endfunction
 assign q=f(a); endmodule''', expected_error='static function initializers')

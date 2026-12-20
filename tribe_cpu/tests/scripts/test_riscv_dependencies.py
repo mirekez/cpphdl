@@ -96,6 +96,13 @@ class CheckoutTests(unittest.TestCase):
             ensure.ensure_checkout(self.checkout, str(self.origin), "sentinel", self.locked)
         self.assertEqual(ensure.git(self.checkout, "rev-parse", "HEAD"), self.latest)
 
+    def test_retry_after_failed_first_fetch(self):
+        subprocess.run(["git", "init", str(self.checkout)], check=True, capture_output=True)
+        with self.assertRaises(subprocess.CalledProcessError):
+            ensure.ensure_checkout(self.checkout, str(self.root / "missing"), "sentinel", self.locked)
+        ensure.ensure_checkout(self.checkout, str(self.origin), "sentinel", self.locked, update=True)
+        self.assertEqual(ensure.git(self.checkout, "rev-parse", "HEAD"), self.locked)
+
     def test_loader_can_select_pin_on_clean_checkout(self):
         self.clone()
         ensure.ensure_checkout(self.checkout, str(self.origin), "sentinel", self.locked, update=True)

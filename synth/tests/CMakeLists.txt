@@ -118,3 +118,5 @@ if(CPPHDL_SYNTH_VERILATOR)
 else()
     message(STATUS "Verilator required for gate-level simulation regressions")
 endif()
+
+cpphdl_strip_test_executable_properties()

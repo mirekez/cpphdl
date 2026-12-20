@@ -24,3 +24,5 @@ foreach(src ${TRIBE_L1_CACHE_TEST_SOURCES})
         WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
     set_tests_properties(${target_name} PROPERTIES TIMEOUT 60)
 endforeach()
+
+cpphdl_strip_test_executable_properties()

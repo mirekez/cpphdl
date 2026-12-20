@@ -163,6 +163,7 @@ function(add_tribe_target target_name l2_axi_width output_subdir)
     target_compile_options(${target_name} PRIVATE "-fno-strict-aliasing")
     cpphdl_add_converter_dependency(${target_name})
     cpphdl_link_stdcxxexp_if_available(${target_name})
+    cpphdl_strip_gnu_property_after_build(${target_name})
 endfunction()
 
 add_tribe_target(tribe256 256 tribe256)
@@ -210,6 +211,7 @@ function(add_soc_target target_name l2_axi_width output_subdir)
     target_compile_options(${target_name} PRIVATE "-fno-strict-aliasing")
     cpphdl_add_converter_dependency(${target_name})
     cpphdl_link_stdcxxexp_if_available(${target_name})
+    cpphdl_strip_gnu_property_after_build(${target_name})
 endfunction()
 
 add_soc_target(SoC256 256 SoC256)
@@ -284,6 +286,7 @@ if(BUILD_TESTING)
         "-fno-strict-aliasing"
     )
 
+    cpphdl_strip_gnu_property_after_build(tribe_spec_decode_tests)
     add_test(
         NAME tribe_spec_decode_tests
         COMMAND Python3::Interpreter

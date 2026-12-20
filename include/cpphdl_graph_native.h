@@ -494,7 +494,7 @@ inline std::map<Bit, NativeInputEvent> nativeInputEvents(Graph& graph, const std
         }
     }
     for (const auto& port : graph.ports) {
-        if (port.input || !port.name.starts_with("__cpphdl_async_reset_")) continue;
+        if (port.input || port.name.rfind("__cpphdl_async_reset_", 0) != 0) continue;
         if (port.bits.size() != 2) return {};
         const auto found = histories.find(graph.resolve(port.bits[1]));
         if (found == histories.end() || found->second.input != graph.resolve(port.bits[0])) return {};
