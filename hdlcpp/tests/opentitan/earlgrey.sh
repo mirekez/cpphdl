@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 source "$script_dir/../benchmark-sv.sh"
 
 project=opentitan-earlgrey
@@ -10,8 +10,8 @@ revision=943f2b8a4fff787980709b5bb7d19163372c45e5
 chip=chip_earlgrey_verilator
 
 boot_images() (
-    # The parent holds the workspace lock. Bazel's server can outlive the run.
-    exec 9>&-
+    # The parent holds both locks. Bazel's server can outlive the run.
+    exec 8<&- 9>&-
     cd "$source" || return
     local -a bazel=("$source/bazelisk.sh" "--output_user_root=$work/bazel")
     local -a build=(build "--jobs=$threads" "--symlink_prefix=$work/bazel-links/"
@@ -314,6 +314,7 @@ main() {
         help|--help)
             printf '%s\n' 'Usage earlgrey.sh {verilator|native|all|compare}' \
                 'OpenTitan Earl Grey full chip with the upstream AES smoke test.' \
+                "Source checkout $script_dir/opentitan (shared with Ibex)." \
                 'Tools: FUSESOC (lowRISC ot-0.5.dev0 with Edalize 0.4.0), YOSYS (Slang), VERILATOR, HDLCPP, CPPHDL_CXX, srec_cat.' \
                 'Comparisons use 1, 4 and 8 threads in order. Set BENCH_THREADS to select one count.' \
                 'Overrides: BENCH_WORK_ROOT, BENCH_THREADS, BENCH_CPUS.'
@@ -334,7 +335,7 @@ main() {
     work=$(realpath -m "${BENCH_WORK_ROOT:-/tmp/hdlcpp-sv-$UID}/$project")
     [[ "$work" != *[[:space:]]* ]] || die 'benchmark work path must have no whitespace'
     mkdir -p "$work"
-    source=$work/source
+    source=$script_dir/opentitan
     exec 9>"$work/.lock"
     flock 9
     prepare=$script_dir/earlgrey-prepare.py
@@ -355,7 +356,11 @@ main() {
     local -a run_args=() affinity=()
     if [[ -n ${BENCH_CPUS:-} ]]; then affinity=(taskset -c "$BENCH_CPUS"); fi
     stage chip-manifest chip_manifest
+    # Firmware generation temporarily edits the shared Bazel rule.
+    exec 8<"$source"
+    flock 8
     stage boot-images boot_images
+    exec 8<&-
     stage normalize-rtl normalize_chip
     local fixture=$run report reference=
     if [[ "$action" == compare ]]; then

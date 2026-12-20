@@ -1,1 +1,7 @@
 /slang/
+/tests/*/.*-clone.*/
+/tests/openc910/openc910/
+/tests/opentitan/opentitan/
+/tests/serv/serv/
+/tests/veer-eh2/veer-eh2/
+/tests/vortex/vortex/

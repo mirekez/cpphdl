@@ -25,19 +25,23 @@ stage() {
     fi
 }
 
-checkout() {
-    if [[ ! -d "$source/.git" ]]; then
+checkout() (
+    # Separate build directories share one pinned checkout per test.
+    exec 8<"$script_dir"
+    flock 8
+    if [[ ! -e "$source" && ! -L "$source" ]]; then
         local clone
-        clone=$(mktemp -d "$work/checkout.XXXXXXXX")
+        clone=$(mktemp -d "$script_dir/.$project-clone.XXXXXXXX")
+        trap 'rm -rf -- "$clone"' EXIT
         git -C "$clone" init -q
         git -C "$clone" remote add origin "$url"
         git -C "$clone" fetch -q --depth=1 origin "$revision"
         git -C "$clone" checkout -q --detach FETCH_HEAD
         mv -T -- "$clone" "$source"
     fi
-    [[ $(git -C "$source" rev-parse HEAD) == "$revision" ]] ||
+    [[ -e "$source/.git" && $(git -C "$source" rev-parse HEAD) == "$revision" ]] ||
         die "expected $revision in $source"
-}
+)
 
 compile_verilator() {
     # Serial elaboration avoids the V3TSP variable-ordering race in Verilator
@@ -225,8 +229,8 @@ print_comparison_table() {
 }
 
 prepare_benchmark() {
-    [[ ! -f "$fixture/prepared" ]] || return 0
     checkout
+    [[ ! -f "$fixture/prepared" ]] || return 0
     mkdir -p "$fixture"
     run=$fixture
     cd "$run"
@@ -319,7 +323,8 @@ benchmark_help() {
         'Tools: VERILATOR, HDLCPP, CPPHDL_CXX, CROSS_COMPILE. Missing HDLCPP is built automatically.' \
         'Overrides: BENCH_WORK_ROOT, BENCH_THREADS, BENCH_CPUS.' \
         'Set BENCH_THREADS to 1, 4 or 8 to select a single pair. C++ build jobs match the simulator worker count.'
-    printf 'Default work directory /tmp/hdlcpp-sv-%s/%s\n' "$UID" "$project"
+    printf 'Source checkout %s/%s\n' "$script_dir" "$project"
+    printf 'Default build and log directory /tmp/hdlcpp-sv-%s/%s\n' "$UID" "$project"
 }
 
 benchmark_main() {
@@ -378,7 +383,7 @@ benchmark_main() {
             hdlcpp=$(bash "$test_dir/benchmark-hdlcpp.sh") ;;
     esac
     mkdir -p "$work"
-    source=$work/source
+    source=$test_dir/$project/$project
     exec 9>"$work/.lock"
     flock 9
     fixture_id=$({
