@@ -4,6 +4,8 @@ This benchmark compares native C++HDL graph simulation with Verilator on the
 same OpenC910 integer matrix multiplication workload. `.compare.sh` reports
 validated timings for one, four, and eight simulation threads, in that order.
 It measures speedup against Verilator at the same thread count.
+`./.build_all.sh` compiles the same three pairs. Set `BENCH_THREADS` to 1, 4,
+or 8 to select a single pair for either script.
 
 The source is [XUANTIE-RV/openc910](https://github.com/XUANTIE-RV/openc910), pinned
 to `b91c90914c19f114d35c8f6b73408eb241ed847c`. The upstream `smart_run` SoC holds

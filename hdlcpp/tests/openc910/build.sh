@@ -20,7 +20,7 @@ tool() {
 
 initialize() {
     SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-    REPO=$(cd "$SCRIPT_DIR/../../.." && pwd)
+    REPO=$(cd "$SCRIPT_DIR/../../.." && pwd -P)
     ROOT=$(realpath -m "${OPENC910_WORK_ROOT:-$SCRIPT_DIR/build}")
     SOURCE="$SCRIPT_DIR/openc910"
     REVISION=b91c90914c19f114d35c8f6b73408eb241ed847c
@@ -48,22 +48,10 @@ cpphdl_tool() {
 }
 
 hdlcpp_tool() {
-    if [[ -n ${HDLCPP:-} ]]; then
-        tool "$HDLCPP"
-    elif [[ -f "$REPO/hdlcpp/slang/CMakeLists.txt" ]]; then
-        # The benchmark uses its own build of the current converter sources.
-        # Standalone HDLCPP needs no LLVM or top-level C++HDL test targets.
-        local output="$ROOT/tools/hdlcpp" compiler
-        compiler=$(host_cxx) || exit 1
-        cmake -S "$REPO/hdlcpp" -B "$output" -G 'Unix Makefiles' \
-            -DCMAKE_BUILD_TYPE=Release "-DCMAKE_CXX_COMPILER=$compiler" \
-            '-DCMAKE_CXX_FLAGS_RELEASE=-O1 -DNDEBUG -g0' >&2 || die 'could not configure the OpenC910 HDLCPP build'
-        cmake --build "$output" --target hdlcpp --parallel "$JOBS" >&2 ||
-            die 'could not build hdlcpp from the current checkout'
-        tool "$output/hdlcpp"
-    else
-        tool "$REPO/build/hdlcpp/hdlcpp" "$REPO/build/hdlcpp/Release/hdlcpp" "$REPO/hdlcpp/build/hdlcpp" hdlcpp
-    fi
+    # Prefer the current converter sources when the pinned checkout is present.
+    local -a options=()
+    if [[ -f "$REPO/hdlcpp/slang/CMakeLists.txt" ]]; then options+=(--from-source); fi
+    CMAKE_BUILD_PARALLEL_LEVEL="$JOBS" bash "$SCRIPT_DIR/../benchmark-hdlcpp.sh" "${options[@]}"
 }
 
 stage() {
@@ -409,8 +397,13 @@ cpp_build() {
 }
 
 build_model() {
-    local mode=$1 started=$EPOCHREALTIME seconds
+    local mode=$1 started seconds
     [[ -f "$ROOT/prepared" ]] || die 'run .build_openc910.sh first'
+    if [[ "$mode" == hdlcpp ]]; then
+        HDLCPP=$(hdlcpp_tool)
+        export HDLCPP
+    fi
+    started=$EPOCHREALTIME
     rm -f -- "$ROOT/stamps/$mode" "$ROOT/stamps/$mode.time"
     case "$mode" in
         hdlcpp) stage conversion bash "$SCRIPT_DIR/convert.sh" ;;
@@ -430,6 +423,28 @@ build_model() {
     else
         sha256sum "$ROOT/$mode/run" > "$ROOT/stamps/$mode"
     fi
+}
+
+openc910_backends() {
+    source "$SCRIPT_DIR/../benchmark-threads.sh"
+    if (($1)); then benchmark_simulators 8; else benchmark_simulators; fi
+    benchmark_modes=("${benchmark_modes[0]}" hdlcpp "${benchmark_modes[@]:1}")
+}
+
+build_all() {
+    local argument mode eight=0
+    for argument; do
+        case "$argument" in
+            --8threads) eight=1 ;;
+            --rebuild) export OPENC910_REBUILD=1 OBJCACHE= ;;
+            *) die 'usage: .build_all.sh [--8threads] [--rebuild]' ;;
+        esac
+    done
+    openc910_backends "$eight"
+    prepare
+    for mode in "${benchmark_modes[@]}"; do
+        build_model "$mode"
+    done
 }
 
 simulate() {
@@ -490,7 +505,9 @@ workload_ready() {
 run_model() {
     local mode=$1 label phase validation timed
     local reference_mode=verilator
-    if [[ "$mode" == *-8threads ]]; then reference_mode=verilator-8threads; fi
+    if [[ "$mode" == *-8threads || ( "$mode" == *-4threads && ${BENCH_THREADS:-} == 4 ) ]]; then
+        reference_mode="verilator-${mode##*-}"
+    fi
     local reference="$ROOT/runs/$reference_mode"
     local checksum='CVA6_MMUL size=32 repeats=5 macs=163840 checksum=0xe33a45c5'
     workload_ready || die 'workload source or image changed; run .build_openc910.sh'
@@ -531,7 +548,8 @@ main() {
     local action=${1:-help}; shift || true
     if [[ "$action" == help || " $* " == *' --help '* ]]; then
         echo 'Pinned one-core OpenC910, using the shared 32x32 integer matmul with five repeats.'
-        echo 'Use .build_openc910.sh to prepare the workload and testbench, then .compare.sh to compare the simulators.'
+        echo 'Use .build_all.sh to build both simulators at 1, 4 and 8 threads, or .compare.sh to run the comparison.'
+        echo 'Use --8threads for only the eight-thread pair. Use .build_all.sh --rebuild to force recompilation.'
         echo 'Optional affinity: OPENC910_CPU, OPENC910_CPUS4, OPENC910_CPUS8.'
         echo 'Artifacts default to ./build (override OPENC910_WORK_ROOT).'
         return
@@ -549,6 +567,7 @@ main() {
     flock -n 9 || die 'another OpenC910 build/run owns this work root'
     case "$action" in
         prepare) prepare ;;
+        build-all) build_all "$@" ;;
         build) build_model "$@" ;;
         run) run_model "$@" ;;
         *) die "unknown action $action" ;;

@@ -47,16 +47,14 @@ find_benchmark_verilator() {
 
 initialize() {
     SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-    REPO=$(cd "$SCRIPT_DIR/../../.." && pwd)
+    REPO=$(cd "$SCRIPT_DIR/../../.." && pwd -P)
     ROOT=$(realpath -m -- "${CVA6_WORK_ROOT:-$SCRIPT_DIR/build}")
     [[ "$ROOT" != / && "$ROOT" != *[[:space:]]* ]] || die 'CVA6_WORK_ROOT must be a dedicated build directory without whitespace'
     SOURCE=$(realpath -m "${CVA6_SRC:-$SCRIPT_DIR/cva6}")
     FESVR=$(realpath -m "${SPIKE_INSTALL_DIR:-$ROOT/fesvr}")
     RISCV=$(realpath -m -- "${RISCV:-${RISCV_HOME:-$HOME/riscv}}")
     CXX=$(find_tool "${CPPHDL_CXX:-}" clang++ "$REPO/.conda/bin/clang++") || true
-    HDLCPP=$(find_tool "${HDLCPP:-}" "$REPO/build/hdlcpp/Release/hdlcpp" "$REPO/build/hdlcpp/hdlcpp" "$REPO/hdlcpp/build/hdlcpp" hdlcpp) || true
     CPPHDL=$(find_tool "${CPPHDL:-}" "$REPO/build/Release/cpphdl" "$REPO/build/cpphdl" cpphdl) || true
-    if [[ -n "$HDLCPP" ]]; then HDLCPP=$(realpath -- "$HDLCPP"); fi
     if [[ -n "$CPPHDL" ]]; then CPPHDL=$(realpath -- "$CPPHDL"); fi
     VERILATOR_SOURCE="$ROOT/tools/verilator-$VERILATOR_VERSION"
     if [[ -n "${VERILATOR:-}" ]]; then
@@ -205,7 +203,7 @@ fingerprint() {
             [[ -n "$CXX" ]] || die 'install clang++ or set CPPHDL_CXX'
             runtime=$(verilator_runtime) || return
             ;;
-        hdlcpp) [[ -n "$HDLCPP" ]] || die 'build hdlcpp or set HDLCPP' ;;
+        hdlcpp) ;;
         cpphdl|cpphdl-optimize-combs|cpphdl-native-graph|cpphdl-native-graph-4threads|cpphdl-native-graph-8threads)
             [[ -n "$CXX" && -n "$CPPHDL" ]] || die 'build cpphdl and install clang++, or set CPPHDL and CPPHDL_CXX'
             ;;
@@ -283,12 +281,16 @@ prepare() {
 
 simulator_backends() {
     local all=$1 eight=${2:-0}
+    source "$(dirname -- "${BASH_SOURCE[0]}")/../benchmark-threads.sh"
     if ((eight)); then
-        printf '%s\n' verilator-8threads cpphdl-native-graph-8threads
-        return
+        benchmark_simulators 8
+    elif ((all)); then
+        # The additional backends use the single-thread Verilator reference.
+        benchmark_simulators ''
+        benchmark_modes+=(cpphdl-optimize-combs cpphdl)
+    else
+        benchmark_simulators
     fi
-    printf '%s\n' verilator cpphdl-native-graph verilator-4threads cpphdl-native-graph-4threads
-    if ((all)); then printf '%s\n' cpphdl-optimize-combs cpphdl; fi
 }
 
 verilator_model() {
@@ -346,7 +348,11 @@ native_graph() {
 build_model() {
     local mode=$1 output="$ROOT/$1" binary signature started seconds state=fresh
     require_source
-    if [[ "$mode" == verilator* ]]; then prepare_verilator; fi
+    if [[ "$mode" == verilator* ]]; then
+        prepare_verilator
+    else
+        HDLCPP=$(bash "$SCRIPT_DIR/../benchmark-hdlcpp.sh")
+    fi
     if [[ "$mode" != hdlcpp && ( ! -f "$FESVR/lib/libfesvr.a" || ! -f "$FESVR/include/fesvr/dtm.h" ) ]]; then
         prepare_verilator
         stage fesvr bash "$SCRIPT_DIR/build.sh" fesvr
@@ -690,12 +696,15 @@ run_stats() {
 run_model() {
     local mode=$1 seconds cycles commits stats baseline
     local reference_mode=verilator reference="$ROOT/reference"
-    if [[ "$mode" == *-8threads ]]; then
-        reference_mode=verilator-8threads
-        reference="$ROOT/reference-8threads"
+    if [[ "$mode" == *-8threads || ( "$mode" == *-4threads && ${BENCH_THREADS:-} == 4 ) ]]; then
+        reference_mode="verilator-${mode##*-}"
+        reference="$ROOT/reference-${mode##*-}"
     fi
     require_source
-    if [[ "$mode" != verilator* ]]; then ready hdlcpp; fi
+    if [[ "$mode" != verilator* ]]; then
+        HDLCPP=$(bash "$SCRIPT_DIR/../benchmark-hdlcpp.sh" --lookup)
+        ready hdlcpp
+    fi
     ready "$mode"
     [[ -f "$ROOT/stamps/elf" ]] && tail -n +2 "$ROOT/stamps/elf" | sha256sum --check --status ||
         die 'matmul ELF missing or changed; run .build_cva6.sh'
@@ -739,7 +748,7 @@ main() {
     local action=${1:-help}; shift || true
     if [[ " $* " == *' --help '* || "$action" == help ]]; then
         echo 'Fixed CVA6 cv32a6_imac_sv32, 32x32 matmul, five repeats.'
-        echo 'Use .build_all.sh to compile the simulators and .compare.sh to run the comparison.'
+        echo 'Use .build_all.sh to compile both simulators at 1, 4 and 8 threads and .compare.sh to run the comparison.'
         echo 'Defaults in this folder: ./cva6 for the checkout and ./build for artifacts.'
         echo 'RISCV_HOME selects the RV32 toolchain directory (default $HOME/riscv). RISCV takes precedence if set.'
         echo 'Other overrides: CVA6_SRC, CVA6_WORK_ROOT, CVA6_CROSS_COMPILE, SPIKE_INSTALL_DIR.'

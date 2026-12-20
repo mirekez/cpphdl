@@ -4,7 +4,7 @@ SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 source "$SCRIPT_DIR/build.sh"
 initialize
 require_source
-[[ -n "$HDLCPP" ]] || die 'build hdlcpp or set HDLCPP'
+HDLCPP=$(bash "$SCRIPT_DIR/../benchmark-hdlcpp.sh")
 OUT="$ROOT/ordinary"
 mkdir -p "$OUT/logs" "$OUT/work" "$OUT/generated"
 gawk -v root="$OUT" '

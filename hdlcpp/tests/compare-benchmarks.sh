@@ -2,13 +2,14 @@
 set -euo pipefail
 
 test_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+source "$test_dir/benchmark-threads.sh"
 if [[ ${1:-} == --help ]]; then
     printf '%s\n' 'Compare CVA6, OpenC910, OpenTitan Ibex, VeeR EH2, Vortex and SERV at one, four and eight threads.'
     printf '%s\n' 'The report lists simulator compilation and workload run times separately and shared HDLCPP conversion once per design.'
     printf '%s\n' 'Every comparison recompiles the simulators. C++ build jobs match each simulator’s reported thread count.'
     printf '%s\n' 'Use --earlgrey to run the full Earl Grey AES test for the OpenTitan comparison.'
     printf '%s\n' 'Use --8threads to run all six matrix-multiply comparisons at eight threads.'
-    printf '%s\n' 'Use BENCH_THREADS for the four script-only benchmarks, BENCH_WORK_ROOT for the combined report, and the individual build overrides.'
+    printf '%s\n' 'Set BENCH_THREADS to 1, 4 or 8 to select a single thread count for all fixtures. BENCH_WORK_ROOT selects the report directory.'
     exit 0
 fi
 eight=0
@@ -26,10 +27,12 @@ if (( $# != 0 )); then
     printf '%s\n' 'Usage compare-benchmarks.sh [--earlgrey|--8threads|--help]' >&2
     exit 2
 fi
+if ((eight)); then BENCH_THREADS=8; fi
+benchmark_select_threads
 
 collect_rows() {
     local result=$1
-    LC_ALL=C awk -F '\t' -v fixture="$fixture" -v label="$label" -v counts="${threads[*]}" '
+    LC_ALL=C awk -F '\t' -v fixture="$fixture" -v label="$label" -v counts="${benchmark_threads[*]}" '
         BEGIN {
             OFS=FS
             detailed=(fixture=="cva6" || fixture=="openc910")
@@ -93,16 +96,7 @@ for fixture in cva6 openc910 opentitan veer-eh2 vortex serv; do
         label=$opentitan_label
         args=("${opentitan_args[@]}")
     fi
-    if ((eight)); then
-        args+=(--8threads)
-        threads=(8)
-    elif [[ "$fixture" != cva6 && "$fixture" != openc910 && -n ${BENCH_THREADS:-} ]]; then
-        threads=("$BENCH_THREADS")
-    elif [[ "$label" == opentitan-earlgrey ]]; then
-        threads=(1)
-    else
-        threads=(1 4 8)
-    fi
+    if ((eight)); then args+=(--8threads); fi
     "$test_dir/$fixture/.compare.sh" "${args[@]}" 2>&1 | tee "$log" || failed=1
     result=$(sed -n 's/^BENCH_REPORT //p' "$log")
     if [[ ! -f "$result" ]]; then result=/dev/null; fi

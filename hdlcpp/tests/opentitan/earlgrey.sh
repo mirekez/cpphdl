@@ -267,9 +267,8 @@ compile_reference() {
         -LDFLAGS '-static-libstdc++ -static-libgcc' "$run/reference.v" "$run/runner.cpp"
 }
 
-compile_graph() (
+prepare_graph() (
     ulimit -s 65536
-    local -a flags=(-std=c++23 -O2 -g0 -pthread -DNATIVE -DFIX_SYNCHRO_STALLING_LOCK "-I$repo/include")
     stage hdlcpp "$hdlcpp" --native-graph --top "$chip" --output graph.cpp native.v
     python3 - <<'PY'
 from pathlib import Path
@@ -284,10 +283,15 @@ PY
     stage build-clock-probes "$cxx" -std=c++23 -O1 "-I$repo/include" \
         clock-probes.cpp -static-libstdc++ -static-libgcc -o clock-probes
     stage add-clock-probes ./clock-probes model.graph scheduled.graph
+)
+
+compile_graph() (
+    ulimit -s 65536
+    local -a flags=(-std=c++23 -O2 -g0 -pthread -DNATIVE -DFIX_SYNCHRO_STALLING_LOCK "-I$repo/include")
     stage build-graph-emitter "$cxx" -std=c++23 -O1 "-I$repo/include" \
         "$repo/tools/cpphdl-graph-emit.cpp" -static-libstdc++ -static-libgcc -o lower
-    stage emit-graph ./lower scheduled.graph model.h 512 "$threads" memories.tsv 32 --owned-memories
-    python3 "$prepare" loader memory-images.tsv memories.tsv boot-load.h
+    stage emit-graph ./lower "$fixture/scheduled.graph" model.h 512 "$threads" memories.tsv 32 --owned-memories
+    python3 "$prepare" loader "$fixture/memory-images.tsv" memories.tsv boot-load.h
     local -a files=("$run/runner.cpp" "$run/"model.part.*.cpp) objects=()
     local file workers
     workers=$(native_worker_count)
@@ -311,12 +315,18 @@ main() {
             printf '%s\n' 'Usage earlgrey.sh {verilator|native|all|compare}' \
                 'OpenTitan Earl Grey full chip with the upstream AES smoke test.' \
                 'Tools: FUSESOC (lowRISC ot-0.5.dev0 with Edalize 0.4.0), YOSYS (Slang), VERILATOR, HDLCPP, CPPHDL_CXX, srec_cat.' \
+                'Comparisons use 1, 4 and 8 threads in order. Set BENCH_THREADS to select one count.' \
                 'Overrides: BENCH_WORK_ROOT, BENCH_THREADS, BENCH_CPUS.'
             return ;;
         verilator|native|all|compare) ;;
         *) die "unknown action $action" ;;
     esac
     (( $# == 1 )) || die 'expected one action'
+    local -a counts=("$threads")
+    if [[ "$action" == compare || "$action" == all ]]; then
+        benchmark_select_threads
+        counts=("${benchmark_threads[@]}")
+    fi
     if [[ "$action" == compare ]]; then export CCACHE_DISABLE=1 OBJCACHE=; fi
     [[ "$threads" =~ ^[1-9][0-9]*$ ]] || die 'thread count must be a positive integer'
     local repo work source run prepare yosys fusesoc verilator hdlcpp cxx backend started
@@ -335,7 +345,7 @@ main() {
         verilator=$(find_tool "${VERILATOR:-}" "$repo/.conda/bin/verilator" verilator)
     fi
     if [[ "$action" != verilator ]]; then
-        hdlcpp=$(find_tool "${HDLCPP:-}" "$repo/build/hdlcpp/hdlcpp" "$repo/build/hdlcpp/Release/hdlcpp" hdlcpp)
+        hdlcpp=$(bash "$script_dir/../benchmark-hdlcpp.sh")
         cxx=$(find_tool "${CPPHDL_CXX:-}" "$repo/.conda/bin/clang++" clang++)
     fi
     checkout
@@ -347,23 +357,44 @@ main() {
     stage chip-manifest chip_manifest
     stage boot-images boot_images
     stage normalize-rtl normalize_chip
-    write_runner
-    if [[ "$action" != native ]]; then
-        started=$EPOCHREALTIME
-        stage build-verilator compile_reference
-        record_build_time "$started" "$run/verilator.build-seconds"
+    local fixture=$run report reference=
+    if [[ "$action" == compare ]]; then
+        report=$(mktemp "$fixture/comparison.XXXXXXXX.tsv")
+        printf 'BENCH_REPORT %s\n' "$report"
     fi
     if [[ "$action" != verilator ]]; then
         started=$EPOCHREALTIME
-        compile_graph
-        record_build_time "$started" "$run/native.build-seconds"
+        prepare_graph
+        record_build_time "$started" "$fixture/hdlcpp.build-seconds"
     fi
-    if [[ "$action" == compare ]]; then
-        compare_binaries
-        for backend in verilator native; do
-            printf '%s %s\n' "$backend" "$(grep '^BENCH_BOOT ' "$run/run-$backend.log")"
-        done
-    fi
+    for threads in "${counts[@]}"; do
+        if ((${#counts[@]} > 1)); then
+            run="$fixture/threads-$threads"
+            mkdir -p "$run"
+            cd "$run"
+            ln -s "$fixture/reference.v" "$fixture"/boot-image-*.tsv .
+        fi
+        write_runner
+        if [[ "$action" != native ]]; then
+            started=$EPOCHREALTIME
+            stage build-verilator compile_reference
+            record_build_time "$started" "$run/verilator.build-seconds"
+        fi
+        if [[ "$action" != verilator ]]; then
+            started=$EPOCHREALTIME
+            compile_graph
+            record_build_time "$started" "$run/native.build-seconds"
+        fi
+        if [[ "$action" == compare ]]; then
+            run_benchmark_binary verilator "$run/verilator/Vbenchmark"
+            run_benchmark_binary native "$run/native"
+            record_comparison
+            for backend in verilator native; do
+                printf '%s %s\n' "$backend" "$(grep '^BENCH_BOOT ' "$run/run-$backend.log")"
+            done
+        fi
+    done
+    if [[ "$action" == compare ]]; then print_comparison_table "$report"; fi
 }
 
 main "$@"

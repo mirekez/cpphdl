@@ -27,6 +27,7 @@ with tempfile.TemporaryDirectory(dir=args.work) as directory:
     source = work / 'emit.cpp'
     source.write_text(r'''
 #include <cpphdl_graph_native.h>
+#include <cassert>
 using namespace cpphdl::graph;
 int main(int argc, char** argv) {
     Graph g; g.clockContract = ClockContract::NamedEdges;
@@ -47,14 +48,33 @@ int main(int argc, char** argv) {
     }
     g.memoryWrites.push_back({0,address,data,enable,0,false});
     const unsigned mode = std::stoul(argv[2]), threads = std::stoul(argv[3]);
-    if (mode == 7) {
+    if (mode == 7 || mode == 10) {
         auto clock=input("clock_level",1);
-        auto previous=g.wire(1,"event history","state");
+        auto previous=g.add("state",1,{0},{},{},"event history");
         auto rising=g.binary("and",clock,g.unary("not",previous),1);
         g.clockContract=ClockContract::ExplicitEvents;g.clocks.clear();
         for(auto& state:g.states){state.clock=-1;state.trigger=rising;}
         for(auto& write:g.memoryWrites){write.clock=-1;write.enabled=g.binary("and",write.enabled,rising,1);}
         g.states.push_back({previous,clock,{1},-1});
+        if (mode == 10) {
+            auto gated = g.memoryWrites[0].enabled;
+            auto checkedAddress = address;
+            checkedAddress.push_back(input("bad",1).front());
+            g.memoryAccesses.push_back({0,checkedAddress,gated,true});
+            auto order = g.dependencyOrder();
+            assert(!nativeInputEvents(g,order).empty());
+            g.memoryWrites[0].enabled = enable;
+            assert(nativeInputEvents(g,order).empty());
+            g.memoryWrites[0].enabled = gated;
+            g.memoryAccesses[0].enabled = enable;
+            assert(nativeInputEvents(g,order).empty());
+            g.memoryAccesses[0].enabled = gated;
+            g.memoryAccesses[0].transaction = false;
+            assert(nativeInputEvents(g,order).empty());
+            g.memoryAccesses[0].transaction = true;
+            g.emitNative(argv[1],512,threads,true,0);
+            return 0;
+        }
     }
     if (mode == 3 || mode == 4) g.attributes.push_back({"","native.parallel_roots","1"});
     if (mode == 4 || mode == 8 || mode == 9) g.attributes.push_back({"","native.cache_state_roots","1"});
@@ -80,6 +100,13 @@ int main() {
         for(unsigned a=0;a<16;++a) assert(model.memory0[a][0]==ram[a]);
     };
     for(unsigned i=0;i<64000;++i) {
+#ifdef SWITCH_DISPATCH
+        // Re-enter the lane schedule after in-place register and RAM updates.
+        using Policy = cpphdl::graph_runtime::DispatchPolicy;
+        if (i%257==0) model.__cpphdl_dispatch_policy=Policy::Automatic;
+        if (i%257==83) model.__cpphdl_dispatch_policy=Policy::Serial;
+        if (i%257==167) model.__cpphdl_dispatch_policy=Policy::Parallel;
+#endif
         bool clock=(i/3)%2;
 #ifdef TEST_EXPLICIT
         model.clock_level[0]=clock;
@@ -93,6 +120,18 @@ int main() {
             if constexpr(cpphdl_native::Model::__cpphdl_owned_memories)model.__cpphdl_invalidate_memories();
         }
         model.eval(false); check();
+#ifdef TEST_GATED_RAM
+        // A failed transaction must not consume the edge. An idle step
+        // must ignore the same bad address and still sample the clock.
+        if (model.enable[0] && i%17==0) {
+            model.bad[0]=1;
+            if (clock && !previous) {
+                try { model.step(); assert(false); } catch (const std::out_of_range&) {}
+                check();
+            } else model.step();
+            model.bad[0]=0;
+        }
+#endif
         if(clock && !previous) {
             for(unsigned lane=0;lane<4;++lane)
                 if(model.reset[0]) state[lane]=0;
@@ -117,8 +156,18 @@ int main() {
     configurations += [(mode,threads,True) for mode in (2,6,7) for threads in (1,6)]
     configurations += [(mode,threads,False) for mode in (8,9) for threads in (1,6)]
     configurations += [(mode,6,True) for mode in (8,9)]
+    configurations = [(10,threads,True) for threads in (1,4,8)] + configurations
     for mode, threads, guard in configurations:
         run([work / 'emit', work / 'model.h', mode, threads,*(['guard'] if guard else [])])
-        run([*flags, '-O2', '-pthread', *(['-DTEST_EXPLICIT'] if mode==7 else []), runner, '-o', work / 'run'])
+        extra = ['-DTEST_EXPLICIT'] if mode in (7,10) else []
+        if mode == 10:
+            extra.append('-DTEST_GATED_RAM')
+            header = (work / 'model.h').read_text()
+            assert '__cpphdl_sample_inactive_edges' in header
+            if threads > 1:
+                assert '__cpphdl_direct<Commit>' in header
+                assert f'__cpphdl_thread_count = {threads};' in header
+                extra.append('-DSWITCH_DISPATCH')
+        run([*flags, '-O2', '-pthread', *extra, runner, '-o', work / 'run'])
         run([work / 'run'])
         print(f'RAM oracle: mode={mode}, threads={threads}, guard={guard}, 64000 transactions PASS', flush=True)
