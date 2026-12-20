@@ -17,10 +17,11 @@ source "$FIXTURE/build.sh"
     mkdir -p "$fixture"
     cp "$FIXTURE/build.sh" "$fixture/"
     source "$fixture/build.sh"
-    unset CVA6_WORK_ROOT CVA6_SRC SPIKE_INSTALL_DIR
-    VERILATOR="$CXX" initialize
+    unset CVA6_WORK_ROOT CVA6_SRC SPIKE_INSTALL_DIR RISCV
+    RISCV_HOME="$TEST_ROOT/toolchain" VERILATOR="$CXX" initialize
     [[ "$ROOT" == "$fixture/build" && "$SOURCE" == "$fixture/cva6" ]]
     [[ "$TMPDIR" == "$ROOT/tmp" && -d "$TMPDIR" ]]
+    [[ "$RISCV" == "$TEST_ROOT/toolchain" ]]
 
     upstream="$TEST_ROOT/upstream"
     git init -q "$upstream"
@@ -64,7 +65,19 @@ EOF
     CVA6_CPUS8=$first_cpu
     [[ $(simulation_affinity cpphdl-native-graph-8threads) == "$first_cpu" ]]
 )
-[[ $(simulator_backends 0 1) == $'verilator-8threads\ncpphdl-native-graph-8threads' ]]
+(
+    unset BENCH_THREADS
+    expected='verilator cpphdl-native-graph verilator-4threads cpphdl-native-graph-4threads verilator-8threads cpphdl-native-graph-8threads'
+    simulator_backends 0
+    [[ ${benchmark_modes[*]} == "$expected" ]]
+    simulator_backends 0 1
+    [[ ${benchmark_modes[*]} == 'verilator-8threads cpphdl-native-graph-8threads' ]]
+    BENCH_THREADS=4 simulator_backends 0
+    [[ ${benchmark_modes[*]} == 'verilator-4threads cpphdl-native-graph-4threads' ]]
+    BENCH_THREADS=4 simulator_backends 1
+    [[ ${benchmark_modes[*]} == "$expected cpphdl-optimize-combs cpphdl" ]]
+    if BENCH_THREADS=2 simulator_backends 0 2>/dev/null; then exit 1; fi
+)
 (
     before=$(compilation_inputs | sha256sum)
     run_model() { echo 'changed validation'; }

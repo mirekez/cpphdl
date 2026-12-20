@@ -12,6 +12,11 @@ namespace {
 ASTContext* context;
 Sema* semantics;
 bool success = true;
+bool isThread(const CXXRecordDecl* record) {
+    for (const auto* attr : record->specific_attrs<AnnotateAttr>())
+        if (attr->getAnnotation() == "CPPHDL_HLS_THREAD") return true;
+    return false;
+}
 }
 bool isPipeline(const CXXRecordDecl* record) {
     for (const auto* attr : record->specific_attrs<AnnotateAttr>())
@@ -26,11 +31,21 @@ bool isPipeline(const CXXRecordDecl* record) {
 }
 void prepareClocked(clang::ASTContext& ctx, clang::Sema& sema) { context = &ctx; semantics = &sema; }
 bool isClocked(const clang::CXXRecordDecl* record) {
+    if (isThread(record)) return true;
     for (const auto* attr : record->specific_attrs<clang::AnnotateAttr>())
         if (attr->getAnnotation() == "CPPHDL_HLS_CLOCKED") return true;
     return isPipeline(record);
 }
+const CXXRecordDecl* clockedImplementation(const CXXRecordDecl* record) {
+    if (!isThread(record)) return record;
+    const auto* base = record->getNumBases() == 1 ?
+        record->bases_begin()->getType()->getAsCXXRecordDecl() : nullptr;
+    if (!base || isThread(base) || !isClocked(base))
+        throw std::runtime_error("HLS Thread requires one ClockedPipeline, ClockedMemory, or ClockedDelayer worker");
+    return base->getDefinition();
+}
 std::string clockedName(const clang::CXXRecordDecl* record, const std::string& base) {
+    if (isThread(record)) return clockedName(clockedImplementation(record), base + "_Thread");
     std::string name = base;
     if (auto* specialization = dyn_cast<ClassTemplateSpecializationDecl>(record)) {
         const auto& args = specialization->getTemplateArgs();
@@ -68,9 +83,11 @@ bool exportClocked(const clang::CXXRecordDecl* record, cpphdl::Module& module) {
     try {
         if (!context || !semantics) throw std::runtime_error("HLS frontend context is unavailable");
         if (!currProject->clocks.empty()) throw std::runtime_error("Clocked<T> currently requires the default clk, not named/CDC clocks");
-        module.replacement = isPipeline(record) ? generatePipeline(*context, *semantics, record, module.name)
-            : generateDelayed(*context, *semantics, record, module.name);
-        llvm::outs() << "HLS: source AST scheduled for " << module.name << "\n";
+        const auto* worker = clockedImplementation(record);
+        module.replacement = isPipeline(worker) ? generatePipeline(*context, *semantics, worker, module.name)
+            : generateDelayed(*context, *semantics, worker, module.name);
+        llvm::outs() << (isThread(record) ? "HLS: thread kernel lowered for " : "HLS: source AST scheduled for ")
+                     << module.name << "\n";
     } catch (const std::exception& error) {
         llvm::errs() << "HLS AST error: " << error.what() << "\n"; success = false;
     }
@@ -80,6 +97,7 @@ bool clockedSucceeded() { return success; }
 std::map<std::string, graph::Value> exportClockedGraph(clang::ASTContext& ctx, clang::Sema& sema,
     const clang::CXXRecordDecl* record, graph::Graph& graph, const std::string& scope) {
     if (!graph.clocks.empty()) throw std::runtime_error("Clocked synthesis currently requires the default clk");
+    record = clockedImplementation(record);
     return isPipeline(record) ? exportPipelineGraph(ctx, sema, record, graph, scope)
         : exportDelayedGraph(ctx, sema, record, graph, scope);
 }

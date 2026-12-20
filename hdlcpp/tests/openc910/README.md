@@ -4,6 +4,8 @@ This benchmark compares native C++HDL graph simulation with Verilator on the
 same OpenC910 integer matrix multiplication workload. `.compare.sh` reports
 validated timings for one, four, and eight simulation threads, in that order.
 It measures speedup against Verilator at the same thread count.
+`./.build_all.sh` compiles the same three pairs. Set `BENCH_THREADS` to 1, 4,
+or 8 to select a single pair for either script.
 
 The source is [XUANTIE-RV/openc910](https://github.com/XUANTIE-RV/openc910), pinned
 to `b91c90914c19f114d35c8f6b73408eb241ed847c`. The upstream `smart_run` SoC holds
@@ -33,22 +35,21 @@ load the native frontend's precompiled headers.
 Run the benchmark from this directory.
 
 ```bash
-./.build_openc910.sh
 ./.compare.sh
 ```
 
-The preparation script clones the pinned upstream source into `./openc910`
-and builds the bare-metal image. `.compare.sh` refreshes the image when the
-workload source changes, converts the RTL with HDLCPP, and builds and runs one
-Verilator and one native graph simulator for each thread count. The results are
-saved to `build/comparison.tsv`. Individual
-`.build_*` and `.run_*` scripts can also run each stage, including the separate
+The comparison clones the pinned upstream source into `./openc910` as needed.
+Each comparison rebuilds the bare-metal image, converts the RTL with HDLCPP,
+and builds and runs one Verilator and one native graph simulator for each
+thread count. The results are saved to `build/comparison.tsv`. Use
+`./.build_openc910.sh` to prepare the source and workload separately.
+Individual `.build_*` and `.run_*` scripts can also run each stage, including the separate
 default C++HDL and optimize-combs backends. For individual runs, establish the
 validation trace with `.run_openc910_verilator.sh` first and run
 `.build_openc910_hdlcpp.sh` before building the C++HDL models.
 
-Run `./.compare.sh --8threads` for only the eight-thread pair. It prepares the
-workload as needed, saves `build/comparison-8threads.tsv`, and uses the eight-thread
+Run `./.compare.sh --8threads` for only the eight-thread pair. It rebuilds the
+workload, saves `build/comparison-8threads.tsv`, and uses the eight-thread
 Verilator retirement trace for validation. The separate `-8threads` build and
 run scripts use the same reference.
 
@@ -65,22 +66,20 @@ using an existing validated Verilator reference, run
 Builds, generated sources, binaries and logs go to `./build` by default. Set
 `OPENC910_WORK_ROOT` to put them on another filesystem. The scripts monitor
 process-group resident memory and writable space, including the current user's
-tmpfs quota when available. Set `OPENC910_JOBS` to control parallel compilation
-and conversion jobs (default two). HDLCPP publishes metadata for each completed
+tmpfs quota when available. Simulator C++ builds use the simulator thread count
+as the build job limit. Set `OPENC910_JOBS` to control shared HDLCPP conversion
+and tool build jobs (default two). HDLCPP publishes metadata for each completed
 level before converting parent modules. Verilator intermediates are removed
 after successful validation.
 
-Native lowering uses a precompiled-header cache assembled one dependency level
-at a time, then releases it after serializing the hardware graph. This bounds
-Clang's parsing memory and frees temporary space for native compilation. All
-thread counts share the checked hardware graph and use C++HDL's standard emitter
-to generate their respective schedules. The multithreaded builds enable
+Native lowering assembles precompiled headers one dependency level
+at a time, then releases them after serializing the hardware graph. This bounds
+Clang's parsing memory and frees temporary space for native compilation. Each
+native graph build in a comparison lowers a fresh hardware graph before using
+C++HDL's standard emitter. The multithreaded builds enable
 `FIX_SYNCHRO_STALLING_LOCK` for the native executor's libstdc++ wakeup workaround.
-The first native build includes header
-preparation and frontend lowering in its build time; later native builds reuse
-the graph if the converter output, model wrapper, compilers and library headers
-are unchanged. Delete `stamps/native-frontend` to force a fresh native frontend
-measurement. All caches can be deleted with the rest of the work root.
+The comparison includes header preparation and frontend lowering in each
+native graph build time. The separate build scripts can reuse a verified graph.
 
 The scripts discover `cpphdl` in the repository's build directories or on
 `PATH`. For a checkout without the pinned Slang sources, they can also discover

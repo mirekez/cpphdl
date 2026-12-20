@@ -78,7 +78,12 @@ int main(int argc,char**argv) {
     auto state=sparse.wire(64,"state"+std::to_string(i),"state");
     sparse.states.push_back({state,common,{1}});
    }
-   auto compact=nativeParallelPlan(sparse,sparse.dependencyOrder(),256,overlap,balance);
+   auto requested=sparse;
+   auto spread=nativeParallelPlan(requested,requested.dependencyOrder(),8,overlap,balance);
+   assert(spread.lanes==8 && spread.ports[0]==0);
+   for(const auto& task:spread.tasks)assert(!task.empty());
+   independent(requested,spread);
+   auto compact=nativeParallelPlan(sparse,sparse.dependencyOrder(),256,overlap,balance,false,1);
    assert(compact.lanes==(balance?256:2));assert(compact.ports[0]==0);
    independent(sparse,compact);
    std::vector<bool> sinks(compact.lanes);
@@ -86,6 +91,22 @@ int main(int argc,char**argv) {
    for(auto lane:compact.states)sinks[lane]=true;
    for(bool used:sinks)assert(used);
   }
+ }
+ if(argc>4 && std::string(argv[4])=="direct") {
+   Graph direct;
+   direct.currentScope="registers";
+   auto data=direct.wire(32,"data","input");
+   direct.ports.push_back({"data",data,true});
+   auto previous=data;
+   for(unsigned i=0;i<8;++i) {
+     auto state=direct.wire(32,"reg"+std::to_string(i),"state");
+     direct.states.push_back({state,previous,{1}});
+     previous=state;
+   }
+   direct.ports.push_back({"delayed",previous,false});
+   direct.attributes.push_back({"","native.scope_tasks","1"});
+   direct.emitNative(argv[1],19,8,true,0);
+   return 0;
  }
  Graph g;g.clockContract=ClockContract::NamedEdges;g.clocks.push_back({"clock",100});
  auto input=[&](const char*n,unsigned w){auto v=g.wire(w,n,"input");g.ports.push_back({n,v,true});return v;};
@@ -118,7 +139,8 @@ int main(int argc,char**argv) {
  g.ports.push_back({"result",g.mux(enable,sum,falling),false});
  g.ports.push_back({"counter",state,false});g.ports.push_back({"read",read,false});
  g.ports.push_back({"early",saved,false});
- g.emit(argv[1],std::stoul(argv[2]),argc>3?std::stoul(argv[3]):1,false,argc>4);
+ if(argc>4 && std::string(argv[4])=="compact")g.attributes.push_back({"","native.compact_lanes","1"});
+ g.emit(argv[1],std::stoul(argv[2]),argc>3?std::stoul(argv[3]):1,false,argc>4 && std::string(argv[4])=="balanced");
 }
 ''')
 print(run([args.cxx,'-std=c++23','-O1','-I'+str(root/'include'),work/'emit.cpp','-o',work/'emit']))
@@ -127,11 +149,13 @@ for chunk in (0, 3, 19):
 if args.threaded:
     for threads in (2, 3, 4, 256):
         header = work/f'threads{threads}.h'
-        print(run([work/'emit', header, '19', str(threads)]))
+        options = ['compact'] if threads == 256 else []
+        print(run([work/'emit', header, '19', str(threads), *options]))
         # Compaction can produce identical headers for different requested
         # maxima. Each is included once under its own namespace below.
         header.write_text(header.read_text().replace('#pragma once', f'// Requested lanes: {threads}', 1))
     print(run([work/'emit', work/'balanced.h', '19', '4', 'balanced']))
+    print(run([work/'emit', work/'direct.h', '19', '8', 'direct']))
     (work/'balanced.h').write_text((work/'balanced.h').read_text().replace('#pragma once', '// Balanced lanes', 1))
 (work/'check.cpp').write_text(r'''
 #define cpphdl_native reference
@@ -157,6 +181,9 @@ if args.threaded:
 #define cpphdl_native balanced
 #include "balanced.h"
 #undef cpphdl_native
+#define cpphdl_native direct
+#include "direct.h"
+#undef cpphdl_native
 #include <thread>
 #include <cassert>
 #endif
@@ -175,9 +202,16 @@ int main() {
  balanced::Model distributed;
  auto copied=p2;
  static_assert(parallel2::Model::__cpphdl_thread_count==2);
- static_assert(parallel3::Model::__cpphdl_thread_count>=2 && parallel3::Model::__cpphdl_thread_count<=3);
- static_assert(parallel4::Model::__cpphdl_thread_count>=2 && parallel4::Model::__cpphdl_thread_count<=4);
+ static_assert(parallel3::Model::__cpphdl_thread_count==3);
+ static_assert(parallel4::Model::__cpphdl_thread_count==4);
  static_assert(parallel256::Model::__cpphdl_thread_count==2);
+ static_assert(direct::Model::__cpphdl_thread_count==8);
+ direct::Model registers;
+ for(unsigned t=1;t<=32;++t) {
+  registers.data[0]=t;
+  registers.step();
+  assert(registers.delayed[0]==(t>7?t-7:0));
+ }
 #endif
  for(unsigned i=0;i<8192;++i) {
   // Repeated inputs, changed inputs, commit and noncommit evaluations.

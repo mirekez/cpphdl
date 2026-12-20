@@ -190,6 +190,8 @@ int main(int argc, char** argv) {
             graph.attributes.push_back({"", "native.branchless_chunk_deltas", "1"});
         if (scopeTasks)
             graph.attributes.push_back({"", "native.scope_tasks", "1"});
+        if (compactLanes)
+            graph.attributes.push_back({"", "native.compact_lanes", "1"});
         graph.attributes.insert(graph.attributes.end(), chunkSizes.begin(), chunkSizes.end());
         // Reserve a caller lane for host work only when at least two lanes
         // remain for register cones. Keep the existing one/two-thread schedules.

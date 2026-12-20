@@ -47,16 +47,14 @@ find_benchmark_verilator() {
 
 initialize() {
     SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-    REPO=$(cd "$SCRIPT_DIR/../../.." && pwd)
+    REPO=$(cd "$SCRIPT_DIR/../../.." && pwd -P)
     ROOT=$(realpath -m -- "${CVA6_WORK_ROOT:-$SCRIPT_DIR/build}")
     [[ "$ROOT" != / && "$ROOT" != *[[:space:]]* ]] || die 'CVA6_WORK_ROOT must be a dedicated build directory without whitespace'
     SOURCE=$(realpath -m "${CVA6_SRC:-$SCRIPT_DIR/cva6}")
     FESVR=$(realpath -m "${SPIKE_INSTALL_DIR:-$ROOT/fesvr}")
-    RISCV=$(realpath -m "${RISCV:-$HOME/riscv}")
+    RISCV=$(realpath -m -- "${RISCV:-${RISCV_HOME:-$HOME/riscv}}")
     CXX=$(find_tool "${CPPHDL_CXX:-}" clang++ "$REPO/.conda/bin/clang++") || true
-    HDLCPP=$(find_tool "${HDLCPP:-}" "$REPO/build/hdlcpp/Release/hdlcpp" "$REPO/build/hdlcpp/hdlcpp" "$REPO/hdlcpp/build/hdlcpp" hdlcpp) || true
     CPPHDL=$(find_tool "${CPPHDL:-}" "$REPO/build/Release/cpphdl" "$REPO/build/cpphdl" cpphdl) || true
-    if [[ -n "$HDLCPP" ]]; then HDLCPP=$(realpath -- "$HDLCPP"); fi
     if [[ -n "$CPPHDL" ]]; then CPPHDL=$(realpath -- "$CPPHDL"); fi
     VERILATOR_SOURCE="$ROOT/tools/verilator-$VERILATOR_VERSION"
     if [[ -n "${VERILATOR:-}" ]]; then
@@ -205,7 +203,7 @@ fingerprint() {
             [[ -n "$CXX" ]] || die 'install clang++ or set CPPHDL_CXX'
             runtime=$(verilator_runtime) || return
             ;;
-        hdlcpp) [[ -n "$HDLCPP" ]] || die 'build hdlcpp or set HDLCPP' ;;
+        hdlcpp) ;;
         cpphdl|cpphdl-optimize-combs|cpphdl-native-graph|cpphdl-native-graph-4threads|cpphdl-native-graph-8threads)
             [[ -n "$CXX" && -n "$CPPHDL" ]] || die 'build cpphdl and install clang++, or set CPPHDL and CPPHDL_CXX'
             ;;
@@ -252,13 +250,14 @@ prepare_elf() {
     cc=$(find_tool "${prefix}gcc") || true
     cxx=$(find_tool "${prefix}g++") || true
     [[ -n "$prefix" && -n "$cc" && -n "$cxx" ]] ||
-        die 'install an RV32-capable RISC-V GCC/G++ toolchain or set CVA6_CROSS_COMPILE'
+        die "no RV32-capable GCC/G++ found (toolchain search root $RISCV). Set RISCV_HOME or CVA6_CROSS_COMPILE."
+    printf 'CVA6 uses %s for the RV32 workload (RISCV_HOME or RISCV search root is %s)\n' "$cxx" "$RISCV"
     local common="$SOURCE/verif/tests/custom/common"
     local linker="$SOURCE/config/gen_from_riscv_config/linker/link.ld"
     local flags=(-O2 -static -mcmodel=medany -fvisibility=hidden -nostdlib -nostartfiles -ffreestanding -fno-builtin -msmall-data-limit=0 -march=rv32imac_zicsr_zifencei -mabi=ilp32)
     local includes=(-I"$common" -I"$SOURCE/verif/tests/custom/env" -I"$SOURCE/verif/sim/dv/user_extension")
     signature=$({ declare -f prepare_elf; printf '%s\n' "$SOURCE" "$CVA6_REVISION"; sha256sum "$cc" "$cxx" "$SCRIPT_DIR/matrix_multiply_large.cpp" "$SCRIPT_DIR/matrix_runtime.c"; } | sha256sum | cut -d ' ' -f1)
-    if [[ -f "$ROOT/stamps/elf" && $(head -1 "$ROOT/stamps/elf") == "$signature" ]] &&
+    if [[ ${CVA6_REBUILD:-0} != 1 && -f "$ROOT/stamps/elf" && $(head -1 "$ROOT/stamps/elf") == "$signature" ]] &&
         tail -n +2 "$ROOT/stamps/elf" | sha256sum --check --status; then
         echo 'matmul ELF: verified cached build'
         return
@@ -282,12 +281,16 @@ prepare() {
 
 simulator_backends() {
     local all=$1 eight=${2:-0}
+    source "$(dirname -- "${BASH_SOURCE[0]}")/../benchmark-threads.sh"
     if ((eight)); then
-        printf '%s\n' verilator-8threads cpphdl-native-graph-8threads
-        return
+        benchmark_simulators 8
+    elif ((all)); then
+        # The additional backends use the single-thread Verilator reference.
+        benchmark_simulators ''
+        benchmark_modes+=(cpphdl-optimize-combs cpphdl)
+    else
+        benchmark_simulators
     fi
-    printf '%s\n' verilator cpphdl-native-graph verilator-4threads cpphdl-native-graph-4threads
-    if ((all)); then printf '%s\n' cpphdl-optimize-combs cpphdl; fi
 }
 
 verilator_model() {
@@ -298,15 +301,16 @@ verilator_model() {
     esac
     runtime=$(verilator_runtime)
     patch --output="$output/ariane_tb.cpp" "$SOURCE/corev_apu/tb/ariane_tb.cpp" "$SCRIPT_DIR/ariane-benchmark.patch"
-    # Use upstream's RTL source list and flags. Without Spike tandem, only
-    # FESVR is needed from the Spike build.
+    # Upstream's verilate target uses RISCV for host include and library paths.
+    # Use the FESVR prefix for both Make variables so the harness headers and
+    # the linked archive come from the same Spike build.
     cat > "$output/host.mk" <<EOF
 verilate_command := \$(subst corev_apu/tb/ariane_tb.cpp,$output/ariane_tb.cpp,\$(verilate_command))
 verilate_command := \$(subst -lfesvr -lriscv -ldisasm -lyaml-cpp,$FESVR/lib/libfesvr.a,\$(verilate_command))
 EOF
     stage "build-$mode" make -C "$SOURCE" -f Makefile -f "$output/host.mk" verilate \
-        "verilator=$VERILATOR" "VL_INC_DIR=$runtime/include" "SPIKE_INSTALL_DIR=$FESVR" \
-        "ver-library=$output" target=cv32a6_imac_sv32 "verilator_threads=$threads" NUM_JOBS=1 \
+        "verilator=$VERILATOR" "VL_INC_DIR=$runtime/include" "RISCV=$FESVR" "SPIKE_INSTALL_DIR=$FESVR" \
+        "ver-library=$output" target=cv32a6_imac_sv32 "verilator_threads=$threads" "NUM_JOBS=$threads" \
         "CXX=$CXX" "LINK=$CXX" "USER_LDFLAGS=${HOST_RUNTIME_FLAGS[*]}" \
         TRACE_FAST= TRACE_COMPACT= PROFILE= DEBUG= SPIKE_TANDEM= spike-tandem=
     grep -Eq "::threads\(\) const \\{ return ${threads}; \\}" "$output/Variane_testharness.cpp" ||
@@ -324,15 +328,31 @@ native_graph() {
     lanes=$(sed -n 's/.*__cpphdl_thread_count = \([0-9]*\);.*/\1/p' "$output/graph/model.h")
     [[ ${lanes:-1} == "$threads" ]] || die 'native graph emitted the wrong thread count'
     gawk -F '\t' '$4 ~ /\.dut\.i_sram\.i_tc_sram_wrapper\[0\]\.i_tc_sram\.sram$/ { if ($2!=64 || $3!=33554432) exit 1; print "#define CVA6_GRAPH_SRAM memory" $1; count++ } END { if(count!=1) exit 1 }' "$output/graph/memories.tsv" > "$output/native_memory.h"
-    "$CXX" -std=c++23 -O2 -g0 -I"$output/graph" -I"$output" -I"$ROOT/ordinary" -I"$REPO/include" -I"$FESVR/include" \
-        "$ROOT/ordinary/run_cpphdl_testharness.cpp" "$SCRIPT_DIR/run_native_graph_model.cpp" "$output/graph/"model.part.*.cpp \
-        "$FESVR/lib/libfesvr.a" "${HOST_RUNTIME_FLAGS[@]}" -pthread -Wl,-l:libatomic.a -o "$output/run"
+    local -a flags=(-std=c++23 -O2 -g0 -pthread -I"$output/graph" -I"$output" -I"$ROOT/ordinary"
+                    -I"$REPO/include" -I"$FESVR/include")
+    local -a sources=("$ROOT/ordinary/run_cpphdl_testharness.cpp" "$SCRIPT_DIR/run_native_graph_model.cpp"
+                     "$output/graph/"model.part.*.cpp)
+    local -a objects=()
+    local source_file
+    printf '%s\0' "${sources[@]}" | xargs -0 -P "$threads" -I '{}' bash -euc '
+        source_file=$1
+        output=$2
+        shift 2
+        exec "$@" -c "$source_file" -o "$output/${source_file##*/}.o"
+    ' bash '{}' "$output/graph" "$CXX" "${flags[@]}"
+    for source_file in "${sources[@]}"; do objects+=("$output/graph/${source_file##*/}.o"); done
+    "$CXX" "${objects[@]}" "$FESVR/lib/libfesvr.a" "${HOST_RUNTIME_FLAGS[@]}" \
+        -pthread -Wl,-l:libatomic.a -o "$output/run"
 }
 
 build_model() {
     local mode=$1 output="$ROOT/$1" binary signature started seconds state=fresh
     require_source
-    if [[ "$mode" == verilator* ]]; then prepare_verilator; fi
+    if [[ "$mode" == verilator* ]]; then
+        prepare_verilator
+    else
+        HDLCPP=$(bash "$SCRIPT_DIR/../benchmark-hdlcpp.sh")
+    fi
     if [[ "$mode" != hdlcpp && ( ! -f "$FESVR/lib/libfesvr.a" || ! -f "$FESVR/include/fesvr/dtm.h" ) ]]; then
         prepare_verilator
         stage fesvr bash "$SCRIPT_DIR/build.sh" fesvr
@@ -676,12 +696,15 @@ run_stats() {
 run_model() {
     local mode=$1 seconds cycles commits stats baseline
     local reference_mode=verilator reference="$ROOT/reference"
-    if [[ "$mode" == *-8threads ]]; then
-        reference_mode=verilator-8threads
-        reference="$ROOT/reference-8threads"
+    if [[ "$mode" == *-8threads || ( "$mode" == *-4threads && ${BENCH_THREADS:-} == 4 ) ]]; then
+        reference_mode="verilator-${mode##*-}"
+        reference="$ROOT/reference-${mode##*-}"
     fi
     require_source
-    if [[ "$mode" != verilator* ]]; then ready hdlcpp; fi
+    if [[ "$mode" != verilator* ]]; then
+        HDLCPP=$(bash "$SCRIPT_DIR/../benchmark-hdlcpp.sh" --lookup)
+        ready hdlcpp
+    fi
     ready "$mode"
     [[ -f "$ROOT/stamps/elf" ]] && tail -n +2 "$ROOT/stamps/elf" | sha256sum --check --status ||
         die 'matmul ELF missing or changed; run .build_cva6.sh'
@@ -725,9 +748,10 @@ main() {
     local action=${1:-help}; shift || true
     if [[ " $* " == *' --help '* || "$action" == help ]]; then
         echo 'Fixed CVA6 cv32a6_imac_sv32, 32x32 matmul, five repeats.'
-        echo 'Use .build_all.sh to compile the simulators and .compare.sh to run the comparison.'
+        echo 'Use .build_all.sh to compile both simulators at 1, 4 and 8 threads and .compare.sh to run the comparison.'
         echo 'Defaults in this folder: ./cva6 for the checkout and ./build for artifacts.'
-        echo 'Overrides: CVA6_SRC, CVA6_WORK_ROOT, RISCV, CVA6_CROSS_COMPILE, SPIKE_INSTALL_DIR.'
+        echo 'RISCV_HOME selects the RV32 toolchain directory (default $HOME/riscv). RISCV takes precedence if set.'
+        echo 'Other overrides: CVA6_SRC, CVA6_WORK_ROOT, CVA6_CROSS_COMPILE, SPIKE_INSTALL_DIR.'
         echo 'Tools: HDLCPP, CPPHDL, CPPHDL_CXX, VERILATOR. Optional affinity: CVA6_CPU, CVA6_CPUS4, CVA6_CPUS8.'
         return
     fi

@@ -20,7 +20,7 @@ tool() {
 
 initialize() {
     SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-    REPO=$(cd "$SCRIPT_DIR/../../.." && pwd)
+    REPO=$(cd "$SCRIPT_DIR/../../.." && pwd -P)
     ROOT=$(realpath -m "${OPENC910_WORK_ROOT:-$SCRIPT_DIR/build}")
     SOURCE="$SCRIPT_DIR/openc910"
     REVISION=b91c90914c19f114d35c8f6b73408eb241ed847c
@@ -48,22 +48,10 @@ cpphdl_tool() {
 }
 
 hdlcpp_tool() {
-    if [[ -n ${HDLCPP:-} ]]; then
-        tool "$HDLCPP"
-    elif [[ -f "$REPO/hdlcpp/slang/CMakeLists.txt" ]]; then
-        # The benchmark uses its own build of the current converter sources.
-        # Standalone HDLCPP needs no LLVM or top-level C++HDL test targets.
-        local output="$ROOT/tools/hdlcpp" compiler
-        compiler=$(host_cxx) || exit 1
-        cmake -S "$REPO/hdlcpp" -B "$output" -G 'Unix Makefiles' \
-            -DCMAKE_BUILD_TYPE=Release "-DCMAKE_CXX_COMPILER=$compiler" \
-            '-DCMAKE_CXX_FLAGS_RELEASE=-O1 -DNDEBUG -g0' >&2 || die 'could not configure the OpenC910 HDLCPP build'
-        cmake --build "$output" --target hdlcpp --parallel "$JOBS" >&2 ||
-            die 'could not build hdlcpp from the current checkout'
-        tool "$output/hdlcpp"
-    else
-        tool "$REPO/build/hdlcpp/hdlcpp" "$REPO/build/hdlcpp/Release/hdlcpp" "$REPO/hdlcpp/build/hdlcpp" hdlcpp
-    fi
+    # Prefer the current converter sources when the pinned checkout is present.
+    local -a options=()
+    if [[ -f "$REPO/hdlcpp/slang/CMakeLists.txt" ]]; then options+=(--from-source); fi
+    CMAKE_BUILD_PARALLEL_LEVEL="$JOBS" bash "$SCRIPT_DIR/../benchmark-hdlcpp.sh" "${options[@]}"
 }
 
 stage() {
@@ -208,6 +196,7 @@ verilator_build() {
     fi
     compiler=$(host_cxx)
     threads=$(simulation_threads "$mode")
+    if [[ ${OPENC910_REBUILD:-0} == 1 && -e "$output" ]]; then rm -r -- "$output"; fi
     mkdir -p "$output"
     # smart.fl uses paths relative to a child of smart_run.
     cd "$SOURCE/smart_run/logical"
@@ -220,7 +209,7 @@ verilator_build() {
     [[ -s "$output/Vtop_classes.mk" && -s "$output/Vtop__verFiles.dat" ]] || die 'Verilator generation is incomplete'
     # Keep compiled objects for retries and relink with the selected host runtimes.
     rm -f -- "$output/Vtop"
-    make -C "$output" -f "$SOURCE/smart_run/logical/tb/Makefile_obj" -j"$JOBS" \
+    make -C "$output" -f "$SOURCE/smart_run/logical/tb/Makefile_obj" -j"$threads" \
         "CXX=$compiler" "LINK=$compiler" "USER_LDFLAGS=${HOST_RUNTIME_FLAGS[*]} -Wl,--as-needed" \
         "USER_LDLIBS=$HOST_ATOMIC_FLAG" Vtop
     grep -Eq "::threads\(\) const \\{ return ${threads}; \\}" "$output/Vtop.cpp" || die 'wrong Verilator thread count'
@@ -250,7 +239,7 @@ native_pch_stamp() {
 native_pch() {
     local output="$ROOT/ordinary-pch" signature previous= level header started=$EPOCHREALTIME
     signature=$(native_pch_signature)
-    if [[ -s "$output/model.pch" && -f "$ROOT/stamps/native-pch" ]] &&
+    if [[ ${OPENC910_REBUILD:-0} != 1 && -s "$output/model.pch" && -f "$ROOT/stamps/native-pch" ]] &&
        [[ $(head -1 "$ROOT/stamps/native-pch") == "$signature" ]] &&
        tail -n +2 "$ROOT/stamps/native-pch" | sha256sum --check --status; then
         echo 'Reusing verified native frontend cache'
@@ -273,7 +262,7 @@ native_pch() {
         } > "$header"
         imported=()
         [[ -z "$previous" ]] || imported=(-include-pch "$previous")
-        echo "Native frontend cache: dependency level $level"
+        echo "Building native precompiled headers for dependency level $level"
         "$CXX" "${flags[@]}" "${imported[@]}" -x c++-header "$header" -o "$header.pch"
         previous="$header.pch"
     done < <(cut -f1 "$ROOT/ordinary/levels.tsv" | uniq)
@@ -296,7 +285,7 @@ native_frontend() {
     sha256sum --check --status "$ROOT/stamps/hdlcpp" ||
         die 'run .build_openc910_hdlcpp.sh to generate the C++ RTL'
     signature=$(native_graph_signature)
-    if [[ -s "$output/model.graph" && -f "$ROOT/stamps/native-frontend" ]] &&
+    if [[ ${OPENC910_REBUILD:-0} != 1 && -s "$output/model.graph" && -f "$ROOT/stamps/native-frontend" ]] &&
        [[ $(head -1 "$ROOT/stamps/native-frontend") == "$signature" ]] &&
        tail -n +2 "$ROOT/stamps/native-frontend" | sha256sum --check --status; then
         echo 'Reusing verified native hardware graph'
@@ -305,8 +294,8 @@ native_frontend() {
     native_pch
     [[ ! -e "$output" ]] || rm -r -- "$output"
     mkdir -p "$output"
-    # Thread partitioning belongs to the standard graph emitter. Lower the same
-    # C++ hierarchy once for all thread counts, retaining its RAMs and operators.
+    # Thread partitioning belongs to the standard graph emitter. The frontend
+    # lowers the C++ hierarchy while retaining its RAMs and operators.
     CPPHDL_GRAPH_PROGRESS=1 "$cpphdl" --lower-cpp-graph "$SCRIPT_DIR/native_graph_top.cpp" \
         "$output/model.graph" elaboration_root --final-native -- -std=c++23 \
         -I"$REPO/include" -DSYNTHESIS -w -I"$ROOT/ordinary" \
@@ -334,8 +323,7 @@ native_build() {
     mkdir -p "$output"
     [[ ! -e "$output/graph" ]] || rm -r -- "$output/graph"
     mkdir -p "$output/graph"
-    # The native builds use the standard graph emitter. They share the
-    # serialized frontend graph and generate separate worker schedules.
+    # The standard graph emitter generates the worker schedule for this build.
     local split_chunks=64 emitter_flags=()
     if [[ ${OPENC910_MEMOIZE_DELTAS:-1} == 0 ]]; then
         emitter_flags+=(--no-memoize-deltas)
@@ -367,7 +355,7 @@ native_build() {
     fi
     local sources=("$SCRIPT_DIR/run_cpphdl.cpp" "$SCRIPT_DIR/model_native.cpp" "$output/graph/"model.part.*.cpp)
     local objects=()
-    printf '%s\0' "${sources[@]}" | xargs -0 -P "$JOBS" -I '{}' bash -euc '
+    printf '%s\0' "${sources[@]}" | xargs -0 -P "$threads" -I '{}' bash -euc '
         source=$1
         output=$2
         shift 2
@@ -409,8 +397,13 @@ cpp_build() {
 }
 
 build_model() {
-    local mode=$1 started=$EPOCHREALTIME seconds
+    local mode=$1 started seconds
     [[ -f "$ROOT/prepared" ]] || die 'run .build_openc910.sh first'
+    if [[ "$mode" == hdlcpp ]]; then
+        HDLCPP=$(hdlcpp_tool)
+        export HDLCPP
+    fi
+    started=$EPOCHREALTIME
     rm -f -- "$ROOT/stamps/$mode" "$ROOT/stamps/$mode.time"
     case "$mode" in
         hdlcpp) stage conversion bash "$SCRIPT_DIR/convert.sh" ;;
@@ -430,6 +423,28 @@ build_model() {
     else
         sha256sum "$ROOT/$mode/run" > "$ROOT/stamps/$mode"
     fi
+}
+
+openc910_backends() {
+    source "$SCRIPT_DIR/../benchmark-threads.sh"
+    if (($1)); then benchmark_simulators 8; else benchmark_simulators; fi
+    benchmark_modes=("${benchmark_modes[0]}" hdlcpp "${benchmark_modes[@]:1}")
+}
+
+build_all() {
+    local argument mode eight=0
+    for argument; do
+        case "$argument" in
+            --8threads) eight=1 ;;
+            --rebuild) export OPENC910_REBUILD=1 OBJCACHE= ;;
+            *) die 'usage: .build_all.sh [--8threads] [--rebuild]' ;;
+        esac
+    done
+    openc910_backends "$eight"
+    prepare
+    for mode in "${benchmark_modes[@]}"; do
+        build_model "$mode"
+    done
 }
 
 simulate() {
@@ -490,7 +505,9 @@ workload_ready() {
 run_model() {
     local mode=$1 label phase validation timed
     local reference_mode=verilator
-    if [[ "$mode" == *-8threads ]]; then reference_mode=verilator-8threads; fi
+    if [[ "$mode" == *-8threads || ( "$mode" == *-4threads && ${BENCH_THREADS:-} == 4 ) ]]; then
+        reference_mode="verilator-${mode##*-}"
+    fi
     local reference="$ROOT/runs/$reference_mode"
     local checksum='CVA6_MMUL size=32 repeats=5 macs=163840 checksum=0xe33a45c5'
     workload_ready || die 'workload source or image changed; run .build_openc910.sh'
@@ -531,7 +548,8 @@ main() {
     local action=${1:-help}; shift || true
     if [[ "$action" == help || " $* " == *' --help '* ]]; then
         echo 'Pinned one-core OpenC910, using the shared 32x32 integer matmul with five repeats.'
-        echo 'Use .build_openc910.sh to prepare the workload and testbench, then .compare.sh to compare the simulators.'
+        echo 'Use .build_all.sh to build both simulators at 1, 4 and 8 threads, or .compare.sh to run the comparison.'
+        echo 'Use --8threads for only the eight-thread pair. Use .build_all.sh --rebuild to force recompilation.'
         echo 'Optional affinity: OPENC910_CPU, OPENC910_CPUS4, OPENC910_CPUS8.'
         echo 'Artifacts default to ./build (override OPENC910_WORK_ROOT).'
         return
@@ -549,6 +567,7 @@ main() {
     flock -n 9 || die 'another OpenC910 build/run owns this work root'
     case "$action" in
         prepare) prepare ;;
+        build-all) build_all "$@" ;;
         build) build_model "$@" ;;
         run) run_model "$@" ;;
         *) die "unknown action $action" ;;

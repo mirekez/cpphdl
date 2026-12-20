@@ -1,1 +1,3 @@
-./.build_openc910.sh
+#!/usr/bin/env bash
+set -euo pipefail
+exec bash "$(dirname -- "${BASH_SOURCE[0]}")/build.sh" build-all "$@"

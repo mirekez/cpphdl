@@ -111,7 +111,9 @@ inline bool nativeScopeContains(std::string_view scope, std::string_view nodeSco
 }
 
 inline NativeParallelPlan nativeParallelPlan(Graph& graph, const std::vector<size_t>& order, unsigned lanes,
-                                             bool hostOverlap = false, bool balanceLanes = false, bool scopeTasks = false) {
+                                             bool hostOverlap = false, bool balanceLanes = false, bool scopeTasks = false,
+                                             unsigned requestedWorkers = 0, std::vector<size_t>* cloneSources = nullptr) {
+    if (!requestedWorkers) requestedWorkers = lanes;
     std::vector<std::string_view> coldScopes;
     for (const auto& attribute : graph.attributes) {
         if (attribute.name == "native.cold_scope" && attribute.value == "1" && !attribute.scope.empty())
@@ -150,7 +152,6 @@ inline NativeParallelPlan nativeParallelPlan(Graph& graph, const std::vector<siz
         if (!isCold(node)) weight[index] *= warmWeight;
         dependencies[index].assign(deps.begin(), deps.end()); total += weight[index];
     }
-    if (values.empty()) return {};
     // Each sink owns its entire pure combinational fan-in, ending at current
     // state, input ports and memory contents. Duplicated operations have private
     // node IDs/storage, so lanes never communicate intermediate values.
@@ -258,10 +259,14 @@ inline NativeParallelPlan nativeParallelPlan(Graph& graph, const std::vector<siz
             fields.insert(fields.end(),roots[i].fields.begin(),roots[i].fields.end());
             remap[i]=dest;
         }
-        for (auto* indices:{&stateRoots,&accessRoots,&writeRoots,&hostRoots,&validationRoots})
-            for (auto& index:*indices) index=remap[index];
-        for (auto& indices:portRoots) for (auto& index:indices) index=remap[index];
-        roots=std::move(grouped);
+        // Scope locality is optional. Keep individual sinks if grouping would
+        // leave too few independent tasks for the requested workers.
+        if (grouped.size() >= std::min<size_t>(requestedWorkers, roots.size())) {
+            for (auto* indices:{&stateRoots,&accessRoots,&writeRoots,&hostRoots,&validationRoots})
+                for (auto& index:*indices) index=remap[index];
+            for (auto& indices:portRoots) for (auto& index:indices) index=remap[index];
+            roots=std::move(grouped);
+        }
     }
     // Do not retain one transitive dependency vector per sink. Wide RAM
     // interfaces and shared control cones can make that storage quadratic.
@@ -282,7 +287,6 @@ inline NativeParallelPlan nativeParallelPlan(Graph& graph, const std::vector<siz
             pending.insert(pending.end(), dependencies[node].begin(), dependencies[node].end());
         }
     };
-    size_t active = 0;
     for (auto& root : roots) {
         // Account for assembling the sink as well as its combinational cone.
         // Constant/direct-state sinks still do work and must not all land on 0.
@@ -290,11 +294,9 @@ inline NativeParallelPlan nativeParallelPlan(Graph& graph, const std::vector<siz
         for (auto* field : root.fields) root.sinkCost += (field->size() + 63) / 64;
         if (!root.cold) root.sinkCost *= warmWeight;
         root.cost = root.sinkCost;
-        bool nonempty = false;
-        visitCone(root, [&](size_t node) { nonempty = true; root.cost += weight[node]; });
-        active += nonempty;
+        visitCone(root, [&](size_t node) { root.cost += weight[node]; });
     }
-    lanes = std::min<size_t>(lanes, active);
+    lanes = std::min<size_t>(lanes, roots.size());
     if (lanes < 2) { NativeParallelPlan p; p.tasks = {values}; p.waits.resize(1); return p; }
     std::vector<size_t> sorted(roots.size()); std::iota(sorted.begin(), sorted.end(), 0);
     std::stable_sort(sorted.begin(), sorted.end(), [&](size_t a, size_t b) { return roots[a].cost > roots[b].cost; });
@@ -321,30 +323,48 @@ inline NativeParallelPlan nativeParallelPlan(Graph& graph, const std::vector<siz
         // can fail. Its host continuation is safe before the workers finish:
         // they only prepare inactive register storage, never observable state.
     }
-    for (auto r : callerRoots) {
-        load[0] += roots[r].sinkCost;
-        visitCone(roots[r], [&](size_t node) {
-            if (!owned[0][node]) { owned[0][node] = true; load[0] += weight[node]; }
-        });
-    }
-    // Group large overlapping cones first. Balance the accumulated lane cost
-    // and penalize extra work, rather than balancing unrelated depth slices.
-    for (auto r : sorted) {
-        if (callerRoots.count(r)) continue;
-        auto& root = roots[r]; uint64_t bestScore = UINT64_MAX, bestAdded = 0;
-        cone.clear(); visitCone(root, [&](size_t node) { cone.push_back(node); });
-        const auto peak = *std::max_element(load.begin(), load.end());
-        for (unsigned lane = hostOverlap ? 1 : 0; lane < lanes; ++lane) {
-            uint64_t added = root.sinkCost; for (auto node : cone) if (!owned[lane][node]) added += weight[node];
-            // Compact scheduling avoids duplication once another cone fixes
-            // the critical path. Distributed scheduling balances each lane
-            // independently, allowing large hosts to use the requested CPUs.
-            const auto cost = balanceLanes ? load[lane] + added : std::max(peak, load[lane] + added);
-            const auto score = cost * lanes * 4 + added;
-            if (score < bestScore) { bestScore = score; bestAdded = added; root.lane = lane; }
+    auto placeRoots = [&](bool distribute) {
+        for (auto r : callerRoots) {
+            load[0] += roots[r].sinkCost;
+            visitCone(roots[r], [&](size_t node) {
+                if (!owned[0][node]) { owned[0][node] = true; load[0] += weight[node]; }
+            });
         }
-        load[root.lane] += bestAdded;
-        for (auto node : cone) owned[root.lane][node] = true;
+        // Place large overlapping cones first. Compact placement penalizes
+        // duplication once another cone fixes the critical path.
+        for (auto r : sorted) {
+            if (callerRoots.count(r)) continue;
+            auto& root = roots[r];
+            uint64_t bestScore = UINT64_MAX, bestAdded = 0;
+            cone.clear();
+            visitCone(root, [&](size_t node) { cone.push_back(node); });
+            const auto peak = *std::max_element(load.begin(), load.end());
+            for (unsigned lane = hostOverlap ? 1 : 0; lane < lanes; ++lane) {
+                uint64_t added = root.sinkCost;
+                for (auto node : cone) if (!owned[lane][node]) added += weight[node];
+                const auto laneCost = load[lane] + added;
+                const auto cost = balanceLanes ? laneCost : std::max(peak, laneCost);
+                const auto score = distribute ? laneCost : cost * lanes * 4 + added;
+                if (score < bestScore || (distribute && score == bestScore && added < bestAdded)) {
+                    bestScore = score;
+                    bestAdded = added;
+                    root.lane = lane;
+                }
+            }
+            load[root.lane] += bestAdded;
+            for (auto node : cone) owned[root.lane][node] = true;
+        }
+    };
+    placeRoots(false);
+    // Retry only an underfilled schedule, before cloning any nodes. With
+    // projected lane cost alone, an unused lane wins over every occupied
+    // lane: even complete overlap cannot erase the earlier sink's own cost.
+    const unsigned occupied = 1 + std::count_if(load.begin() + 1, load.end(),
+                                                 [](uint64_t cost) { return cost != 0; });
+    if (occupied < std::min(lanes, requestedWorkers)) {
+        std::fill(load.begin(), load.end(), 0);
+        for (auto& lane : owned) std::fill(lane.begin(), lane.end(), false);
+        placeRoots(true);
     }
     // Overlapping cones can leave lanes unused. Keep the caller at lane zero,
     // but do not create workers or barrier participants for empty lanes.
@@ -394,6 +414,7 @@ inline NativeParallelPlan nativeParallelPlan(Graph& graph, const std::vector<siz
             if (!reused[node]) {
                 reused[node] = true; copy[node] = node; graph.nodes[node] = std::move(cloned);
             } else {
+                if (cloneSources) cloneSources->push_back(node);
                 copy[node] = graph.nodes.size(); graph.nodes.push_back(std::move(cloned));
             }
             plan.tasks[lane].push_back(copy[node]);
@@ -469,8 +490,8 @@ struct NativeInputEvent {
 // an active edge. A snapshot of the input pins can then bypass the commit
 // schedule without evaluating the register data paths.
 inline std::map<Bit, NativeInputEvent> nativeInputEvents(Graph& graph, const std::vector<size_t>& order) {
-    if (graph.clockContract != ClockContract::ExplicitEvents || !graph.memoryAccesses.empty() ||
-        !graph.memoryWrites.empty() || std::any_of(graph.nodes.begin(), graph.nodes.end(), [](const Node& node) {
+    if (graph.clockContract != ClockContract::ExplicitEvents ||
+        std::any_of(graph.nodes.begin(), graph.nodes.end(), [](const Node& node) {
             return node.hostEffect() || node.validation();
         })) return {};
 
@@ -540,6 +561,13 @@ inline std::map<Bit, NativeInputEvent> nativeInputEvents(Graph& graph, const std
     }
     for (const auto& state : graph.states)
         if (!histories.count(state.bits.front()) && (state.trigger.size() != 1 || !isGated(state.trigger.front()))) return {};
+    // Bounds checks must still precede any history update. A transaction
+    // can only be skipped when its enable implies an edge. Continuous checks
+    // may throw even on a stopped clock and keep the full schedule.
+    for (const auto& access : graph.memoryAccesses)
+        if (!access.transaction || !isGated(access.enabled.front())) return {};
+    for (const auto& write : graph.memoryWrites)
+        if (!isGated(write.enabled.front())) return {};
     return histories;
 }
 
@@ -700,8 +728,24 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
         for(const auto& state:states)if(nodes[owner(state.bits.at(0))].name.rfind("SV blocking storage:", 0) == 0)
             throw std::runtime_error("observable clocked blocking storage is not supported: "+nodes[owner(state.bits.at(0))].name);
         const auto inputEvents = quietEvents ? std::map<Bit, NativeInputEvent>{} : nativeInputEvents(*this, order);
+        // If all the logic fits in one work unit, there are no independent
+        // units to skip on an active edge. Keep intermediates and next values
+        // local to the function instead of tracking their changes in storage.
+        // Bound sink expansion too (e.g. a few nodes driving a very wide bus).
+        bool direct = writeTracking && guardChunkCalls && !inputEvents.empty() &&
+                      !hostOverlap && !ownedMemories && !parallelRoots && scopedChunkSizes.empty();
+        if (direct) {
+            const size_t operations = std::count_if(order.begin(), order.end(), [&](size_t i) {
+                return nodes[i].op != "input" && nodes[i].op != "state";
+            });
+            size_t sinks = memoryAccesses.size();
+            for (const auto& state : states) sinks += (state.bits.size()+63)/64;
+            for (const auto& port : ports) if (!port.input) sinks += (port.bits.size()+31)/32;
+            for (const auto& write : memoryWrites) sinks += (write.data.size()+63)/64;
+            direct = operations <= chunkSize && sinks <= chunkSize;
+        }
         size_t cachedNextWords=0;
-        if (memoizeNextWords) {
+        if (memoizeNextWords && !(direct && requestedTasks == 1)) {
             // A register word can gather many scattered producer bits. Put
             // that assembly in the cached combinational schedule, rather
             // than reconstructing it in every commit sink. The identity
@@ -724,10 +768,15 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
             order=dependencyOrder();
         }
         auto scheduledNodes = order.size();
+        const auto originalNodes = nodes.size();
+        std::vector<size_t> directOrder, cloneSources;
         NativeParallelPlan parallel;
         std::vector<std::vector<size_t>> taskNodes(1);
         if (requestedTasks > 1) {
-            parallel = nativeParallelPlan(*this, order, requestedTasks, hostOverlap, balanceLanes, scopeTasks);
+            const unsigned workers = option("native.compact_lanes") ? 1 : requestedWorkers;
+            if (direct) directOrder = order;
+            parallel = nativeParallelPlan(*this, order, requestedTasks, hostOverlap, balanceLanes, scopeTasks, workers,
+                                          direct ? &cloneSources : nullptr);
             threads = parallel.lanes;
             if (threads > 1) {
                 taskNodes = parallel.tasks;
@@ -1007,7 +1056,7 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
             std::all_of(states.begin(),states.end(),[](const auto& state){return state.clock<0;});
         const bool cachedStateTransactions=cacheStateUpdates&&threads>1;
         // Quiet-event advancement can update a history word outside commit.
-        const bool cachedScalarState=cacheStateUpdates&&threads==1&&!states.empty()&&!quietEvents;
+        const bool cachedScalarState=cacheStateUpdates&&threads==1&&!states.empty()&&!quietEvents&&!direct;
         struct StateGroup {
             unsigned lane; std::vector<size_t> updates; std::set<size_t> words; size_t chunk;
             std::vector<Value> triggers,resets; bool alwaysActive=false;
@@ -1109,6 +1158,11 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
 
         std::map<int64_t,std::map<size_t,uint64_t>> chunkInputs;
         const bool adaptiveDispatch = memoizeChunks && threads > 1 && !hostOverlap;
+        // The parallel executor already falls back to serial dispatch below
+        // this activity limit. Only fuse when even the fully active schedule
+        // (including replicated cones) remains below that limit.
+        constexpr size_t serialThreshold = 4096;
+        if (threads > 1 && scheduledNodes >= serialThreshold) direct = false;
         std::map<int64_t,std::pair<size_t,size_t>> chunkWork;
         if (adaptiveDispatch) for (size_t task=0;task<taskNodes.size();++task)
             for (auto index:taskNodes[task]) {
@@ -1427,6 +1481,12 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
                 else if (event.falling)
                     output << "if(!" << sample << " && " << previous << ") return false;\n";
             }
+            if (direct && threads > 1) {
+                output << "if(__cpphdl_use_direct()) {\n";
+                for (const auto& [history, event] : inputEvents)
+                    output << "__cpphdl_state[__cpphdl_current].state" << owner(history) << " = sample" << owner(history) << ";\n";
+                output << "__cpphdl_direct_commit = true;\nreturn true;\n}\n";
+            }
             for (const auto& [history, event] : inputEvents)
                 sampleHistory(owner(history), "sample" + std::to_string(owner(history)));
             output << "return true;\n}\n";
@@ -1490,7 +1550,12 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
                       "bool __cpphdl_serial_dispatch = false;\n"
                       "std::array<bool,2> __cpphdl_serial_by_phase{};\n"
                       "cpphdl::graph_runtime::DispatchPolicy __cpphdl_dispatch_policy = cpphdl::graph_runtime::nativeDispatchPolicy();\n";
+        bool localValues = direct && threads == 1;
         auto valueName = [&](size_t index) {
+            if (localValues) {
+                if (index >= originalNodes) index = cloneSources.at(index - originalNodes);
+                return "value" + std::to_string(index);
+            }
             auto slot = sharedSlots.find(index);
             return slot != sharedSlots.end() ? "__cpphdl_values[" + std::to_string(slot->second) + "]" : "value" + std::to_string(index);
         };
@@ -1502,7 +1567,7 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
                            << "debug" << index << '_' << argument << " = 0;\n";
         }
         auto declaration = [&](size_t index) {
-            return sharedSlots.count(index) || !settleLive[index] ? "" : "const uint64_t ";
+            return (!localValues && sharedSlots.count(index)) || !settleLive[index] ? "" : "const uint64_t ";
         };
         auto assembly = [&](Value value) {
             value = resolved(value);
@@ -1804,7 +1869,7 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
             output << "}\n";
             }
         }
-        auto deltaTracked = [&](size_t index) {return memoizeDeltas&&(chunkConsumers.count(index)||statePayloads.count(index));};
+        auto deltaTracked = [&](size_t index) {return !localValues&&memoizeDeltas&&(chunkConsumers.count(index)||statePayloads.count(index));};
         auto rememberPrevious = [&](size_t index) {
             if(deltaTracked(index))output << "const uint64_t __cpphdl_before_" << index << " = " << valueName(index) << ";\n";
         };
@@ -2001,12 +2066,31 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
             output << declaration(index) << valueName(index) << " = (" << expr << ") & " << mask(node.width) << "ull;\n";
             publishDelta(index);
         };
+        auto emitScheduledNode = [&](size_t index) {
+            const auto& node = nodes[index];
+            // Cross-chunk stores are observable to the host compiler even
+            // when no output consumes them. Compile-time liveness removes
+            // those stores as well as their producers from the settling phase.
+            // Keep local declarations in scope for later work-only consumers.
+            if (!settleLive[index]) {
+                if (localValues || !sharedSlots.count(index)) output << "uint64_t " << valueName(index) << " = 0;\n";
+                if (!chunkSize && node.op == "host_debug_tick") {
+                    const unsigned sizes[] = {8, 8, 32, 32, 32, 8, 8, 32, 32};
+                    for (unsigned argument = 0; argument < 9; ++argument)
+                        output << (sizes[argument] == 8 ? "unsigned char " : "int ")
+                               << "debug" << index << '_' << argument << " = 0;\n";
+                }
+                output << "if constexpr(Commit) {\n";
+            }
+            emitNode(index);
+            if (!settleLive[index]) output << "}\n";
+        };
         int64_t previousChunk = -1;
-        if (!chunkSize) output << "template<bool Commit> void evaluate() {\n";
+        if (!chunkSize || localValues) output << "template<bool Commit> void evaluate() {\n";
         for (auto index : order) {
             const auto& node = nodes[index];
             if (node.op == "state" || node.op == "input" || node.validation()) continue;
-            if (chunkSize && chunkOf[index] != previousChunk) {
+            if (chunkSize && !localValues && chunkOf[index] != previousChunk) {
                 if (chunks) closeChunk();
                 if (splitChunks) {
                     if (chunks % splitChunks == 0) {
@@ -2081,22 +2165,7 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
                 ++chunks;
                 previousChunk = chunkOf[index];
             }
-            // Cross-chunk stores are observable to the host compiler even
-            // when no output consumes them. Compile-time liveness removes
-            // those stores as well as their producers from the settling phase.
-            // Keep local declarations in scope for later work-only consumers.
-            if (!settleLive[index]) {
-                if (!sharedSlots.count(index)) output << "uint64_t " << valueName(index) << " = 0;\n";
-                if (!chunkSize && node.op == "host_debug_tick") {
-                    const unsigned sizes[] = {8, 8, 32, 32, 32, 8, 8, 32, 32};
-                    for (unsigned argument = 0; argument < 9; ++argument)
-                        output << (sizes[argument] == 8 ? "unsigned char " : "int ")
-                               << "debug" << index << '_' << argument << " = 0;\n";
-                }
-                output << "if constexpr(Commit) {\n";
-            }
-            emitNode(index);
-            if (!settleLive[index]) output << "}\n";
+            emitScheduledNode(index);
         }
         if (chunkSize) {
             if (chunks) closeChunk();
@@ -2516,14 +2585,31 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
                 if(cachedStateTransactions)output << "__cpphdl_last_state_committed=true;\n";
                 for (size_t i = 0; i < clocks.size(); ++i)
                     output << "__cpphdl_previous_clock_" << i << " = " << clocks[i].name << ";\n";
-                output << "}\ntemplate<bool Commit> [[gnu::noinline]] void evaluate() {\n__cpphdl_refresh_memory_chunks();\n";
+                output << "}\n";
+                if (direct) {
+                    // Preserve the normal dispatch decision, including forced
+                    // parallel mode. Both phases must agree before switching:
+                    // neither phase may consume stale values from the other.
+                    output << "bool __cpphdl_direct_commit = false;\n"
+                              "bool __cpphdl_use_direct() const { return __cpphdl_dispatch_policy == cpphdl::graph_runtime::DispatchPolicy::Serial || "
+                              "(__cpphdl_dispatch_policy == cpphdl::graph_runtime::DispatchPolicy::Automatic && "
+                              "__cpphdl_serial_by_phase[0] && __cpphdl_serial_by_phase[1]); }\n"
+                              "template<bool Commit> void evaluate() {\n"
+                              "if(__cpphdl_use_direct()) {\n"
+                              "if constexpr(Commit) __cpphdl_direct_commit = true;\n"
+                              "return __cpphdl_direct<Commit>();\n}\n"
+                              "__cpphdl_evaluate_lanes<Commit>();\n}\n"
+                              "template<bool Commit> [[gnu::noinline]] void __cpphdl_evaluate_lanes() {\n"
+                              "if(__cpphdl_direct_commit) { __cpphdl_invalidate_state(); __cpphdl_direct_commit = false; }\n";
+                } else output << "template<bool Commit> [[gnu::noinline]] void evaluate() {\n";
+                output << "__cpphdl_refresh_memory_chunks();\n";
                 if(cachedStateTransactions)output << "if constexpr(Commit) __cpphdl_begin_state_transactions();\n";
                 if(memoizeDeltas&&(!parallelRoots||writeTracking))output << "__cpphdl_mark_roots();\n";
                 if (adaptiveDispatch)
                     output << "for(auto& activity:__cpphdl_activity) activity.nodes = 0;\n"
                               "if(__cpphdl_dispatch_policy == cpphdl::graph_runtime::DispatchPolicy::Serial ||\n"
                               "(__cpphdl_dispatch_policy == cpphdl::graph_runtime::DispatchPolicy::Automatic && __cpphdl_serial_by_phase[Commit]"
-                           << (parallelRoots?" && __cpphdl_pending_root_work(Commit) < 4096":"") << ")) {\n";
+                           << (parallelRoots ? " && __cpphdl_pending_root_work(Commit) < " + std::to_string(serialThreshold) : "") << ")) {\n";
                 if(adaptiveDispatch) {
                     if(filteredSettleTasks)output << "if constexpr(!Commit) {\nfor(auto lane:__cpphdl_settle_tasks) __cpphdl_lane<false>(this,*__cpphdl_threads,lane,0);\n} else ";
                     output << "{ for(unsigned lane=0;lane<__cpphdl_task_count;++lane)\n"
@@ -2543,7 +2629,7 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
                 if (adaptiveDispatch)
                     output << "uint64_t active_nodes = 0;\n"
                               "for(const auto& activity:__cpphdl_activity) active_nodes += activity.nodes;\n"
-                              "__cpphdl_serial_dispatch = active_nodes < 4096;\n"
+                              "__cpphdl_serial_dispatch = active_nodes < " << serialThreshold << ";\n"
                               "__cpphdl_serial_by_phase[Commit] = __cpphdl_serial_dispatch;\n";
                 output << "__cpphdl_publish(Commit);\nif constexpr(Commit) __cpphdl_commit();\n}\n";
                 if (hostOverlap) {
@@ -2561,11 +2647,24 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
                               "} catch(...) { if(published) __cpphdl_commit(); throw; }\n"
                               "__cpphdl_commit();\n}\n";
                 } else output << "template<class Host> void evaluate_with_host(Host&& host) { evaluate<true>(); host(); }\n";
-                output << "void eval(bool commit = false) { if(commit) evaluate<true>(); else evaluate<false>(); }\n"
-                       << stepBody << "};\n}\n";
-                fprintf(stderr, "native graph: %zu source nodes, %zu scheduled nodes, %zu state groups\n", nodes.size(), scheduledNodes, states.size());
-                return;
+                if (!direct) {
+                    output << "void eval(bool commit = false) { if(commit) evaluate<true>(); else evaluate<false>(); }\n"
+                           << stepBody << "};\n}\n";
+                    fprintf(stderr, "native graph: %zu source nodes, %zu scheduled nodes, %zu state groups\n", nodes.size(), scheduledNodes, states.size());
+                    return;
+                }
             }
+        }
+        if (threads > 1) {
+            localValues = true;
+            // The lane schedule clones shared cones. Reuse their original
+            // producers once in dependency order when the caller runs alone.
+            for (size_t i = 0; i < cloneSources.size(); ++i)
+                if (settleLive[originalNodes+i]) settleLive[cloneSources[i]] = true;
+            output << "template<bool Commit> void __cpphdl_direct() {\n";
+            for (auto index : directOrder)
+                if (nodes[index].op != "state" && nodes[index].op != "input" && !nodes[index].validation())
+                    emitScheduledNode(index);
         }
         const bool splitState = splitChunks && states.size() > chunkSize;
         const bool stateHelpers = splitState || cachedScalarState;
@@ -2608,8 +2707,8 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
                        << assembly(slice(state.next, offset, std::min<size_t>(64,state.next.size()-offset))) << ";\n";
         };
         auto commitStateWord = [&](size_t producer, const std::string& next, unsigned offset) {
-            const auto target = "state" + std::to_string(producer);
-            if (writeTracking && chunkConsumers.count(producer)) {
+            const auto target = (threads > 1 ? "__cpphdl_state[__cpphdl_current].state" : "state") + std::to_string(producer);
+            if (!direct && writeTracking && chunkConsumers.count(producer)) {
                 const auto delta = "delta" + std::to_string(offset);
                 output << "const uint64_t " << delta << " = uint64_t(" << target << ") ^ " << next << ";\n"
                        << "if(" << delta << ") {\n";
@@ -2689,7 +2788,7 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
             }
             closePart();
         }
-        if (chunkSize) {
+        if (chunkSize && !direct) {
             output << "template<bool Commit> [[gnu::noinline]] void evaluate() {\n__cpphdl_refresh_memory_chunks();\n";
             if(memoizeDeltas)output << "__cpphdl_mark_roots();\n";
             for (unsigned index = 0; index < chunks; ++index) {
@@ -2768,10 +2867,11 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
         } else for (size_t index = 0; index < states.size(); ++index) commitState(index);
         for (size_t i = 0; i < clocks.size(); ++i)
             output << "__cpphdl_previous_clock_" << i << " = " << clocks[i].name << ";\n";
-        output << "}\n}\nvoid eval(bool commit = false) { if(commit) evaluate<true>(); else evaluate<false>(); }\n"
-                  "template<class Host> void evaluate_with_host(Host&& host) { evaluate<true>(); host(); }\n"
-               << stepBody << "};\n";
-        if (splitChunks)
+        output << "}\n}\nvoid eval(bool commit = false) { if(commit) evaluate<true>(); else evaluate<false>(); }\n";
+        if (threads == 1)
+            output << "template<class Host> void evaluate_with_host(Host&& host) { evaluate<true>(); host(); }\n";
+        output << stepBody << "};\n";
+        if (splitChunks && threads == 1)
             for (unsigned chunk = 0; chunk < chunks; ++chunk) {
                 if (settleChunks[chunk] && workOnlyChunks.count(chunk))
                     output << "extern template void Model::__cpphdl_chunk_" << chunk << "<false>();\n";

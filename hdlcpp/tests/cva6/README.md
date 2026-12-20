@@ -7,9 +7,9 @@ Run from this directory on Linux:
 ```
 
 `./.build_all.sh` fetches the pinned CVA6 checkout, builds the bare-metal RV32
-workload, converts the RTL with HDLCPP, and builds the one- and four-thread
-Verilator and C++HDL native graph simulators. Run `./.compare.sh` to build and
-compare the simulator pairs at one, four, and eight threads, in that order.
+workload, converts the RTL with HDLCPP, and builds Verilator and C++HDL native
+graph at 1, 4, and 8 threads, in that order. `./.compare.sh` rebuilds and runs
+the same pairs. Set `BENCH_THREADS` to 1, 4, or 8 to select a single pair.
 The benchmark uses `cv32a6_imac_sv32`
 and five 32×32 integer matrix multiplies (163,840 MACs).
 
@@ -37,7 +37,7 @@ for the upstream Makefile.
 | --- | --- |
 | `CVA6_SRC` | `./cva6` relative to this fixture |
 | `CVA6_WORK_ROOT` | `./build` relative to this fixture |
-| `RISCV` | `$HOME/riscv` |
+| `RISCV` or `RISCV_HOME` | `$HOME/riscv`. `RISCV` takes precedence when both are set. |
 | `CVA6_CROSS_COMPILE` | Find `riscv32-unknown-elf-` or `riscv64-unknown-elf-` under `$RISCV/bin` or on `PATH` |
 | `SPIKE_INSTALL_DIR` | FESVR built in the work root. An override must contain `include/fesvr/dtm.h` and `lib/libfesvr.a` |
 | `HDLCPP` | `build/hdlcpp/Release/hdlcpp`, `build/hdlcpp/hdlcpp`, `hdlcpp/build/hdlcpp`, or `PATH` |
@@ -49,7 +49,8 @@ for the upstream Makefile.
 A cross-compiler prefix can be a name on `PATH` or an absolute path such as
 `/opt/riscv/bin/riscv64-unknown-elf-`. The compiler must support
 `-march=rv32imac_zicsr_zifencei -mabi=ilp32`. The workload links statically
-using its own startup and runtime objects.
+using its own startup and runtime objects. The Verilator host build uses the
+headers and static archive from `SPIKE_INSTALL_DIR` together.
 
 ## Build and run separately
 
@@ -66,8 +67,10 @@ demand. `./.build_cva6_hdlcpp.sh` can also build that conversion separately.
 Use the same overrides for each command.
 
 Both `./.build_all.sh` and `./.compare.sh` accept `--all` to add C++HDL with
-`--optimize-combs` and default C++HDL. `--rebuild` regenerates the conversion
-and starts with empty simulator object caches. Compiler jobs are serial.
+`--optimize-combs` and default C++HDL. Every comparison rebuilds the workload,
+conversion, and simulators. Use `./.build_all.sh --rebuild` for a clean build
+without running the comparison. Verilator and native graph C++ builds use the
+simulator thread count as the build job limit.
 Run `./.compare.sh --8threads` to compare only the eight-thread simulators,
 or `./.build_all.sh --8threads` to build them. The comparison saves
 `comparison-8threads.tsv` and uses the eight-thread Verilator retirement trace.
@@ -77,8 +80,6 @@ or `./.build_all.sh --8threads` to build them. The comparison saves
 The comparison writes `comparison.tsv` and `conversion-time.txt` under the
 work root. The build times for individual simulators include backend lowering,
 compilation and linking. The shared HDLCPP conversion time is recorded once.
-Cached builds retain their recorded times, and a resumed build reports the
-time of the successful attempt.
 
 The host timing patch measures the work loop after reset and ELF loading.
 Both simulators use the same ELF and must return checksum `0xe33a45c5`.
@@ -89,8 +90,7 @@ bits, and integer destination registers and values. The timed C++HDL run
 checks completion and checksum again. Verilator still formats its RTL trace
 during the timed run. C++HDL collects its comparison trace in a separate run.
 
-The report divides Verilator work time by backend work time. The eight-thread
-pair uses eight-thread Verilator as its baseline. The other rows use
-single-threaded Verilator.
+The report divides Verilator work time by backend work time at the same thread
+count.
 Per-run results and diagnostic logs are under `runs/` and `logs/` in the
 work root.

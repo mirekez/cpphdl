@@ -2,33 +2,31 @@
 set -euo pipefail
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 source "$SCRIPT_DIR/build.sh"
+export OPENC910_REBUILD=1 OBJCACHE=
 eight=0
 for argument; do
     case "$argument" in
         --help)
             printf '%s\n' 'Usage: .compare.sh [--8threads]' \
-                'Compare the one-, four- and eight-thread simulators, or select just the eight-thread pair.'
+                'Compare the one-, four- and eight-thread simulators, or select just the eight-thread pair.' \
+                'Every comparison rebuilds the workload, conversion and simulators.'
             exit 0 ;;
         --8threads) eight=1 ;;
         *) die 'usage: .compare.sh [--8threads]' ;;
     esac
 done
 initialize
-((eight)) || [[ -f "$ROOT/prepared" ]] || die 'run .build_openc910.sh first'
 exec 9> "$ROOT/.lock"
 flock -n 9 || die 'another OpenC910 build/run owns this work root'
-if [[ ! -f "$ROOT/prepared" ]] || ! workload_ready; then prepare; fi
 results="$ROOT/comparison.tsv"
-modes=(verilator hdlcpp cpphdl-native-graph verilator-4threads cpphdl-native-graph-4threads
-    verilator-8threads cpphdl-native-graph-8threads)
-if ((eight)); then
-    results="$ROOT/comparison-8threads.tsv"
-    modes=(verilator-8threads hdlcpp cpphdl-native-graph-8threads)
-fi
+openc910_backends "$eight"
+if [[ ${benchmark_modes[0]} != verilator ]]; then results="$ROOT/comparison-${benchmark_modes[0]##*-}.tsv"; fi
 printf 'Backend\tBuild seconds\tRun seconds\tCycles\tCommits\tValidation\tSpeedup\n' > "$results"
+printf 'BENCH_REPORT %s\n' "$results"
+prepare
 failed=0
 declare -A references=()
-for mode in "${modes[@]}"; do
+for mode in "${benchmark_modes[@]}"; do
     # Separate shells keep errexit effective inside every build and check.
     # FD 9 remains held by this comparison; children do not reacquire it.
     started=$EPOCHREALTIME
@@ -43,7 +41,7 @@ for mode in "${modes[@]}"; do
         printf '%s\t%s\t-\t-\t-\tCONVERTED\t-\n' "$mode" "$build_seconds" >> "$results"
         continue
     fi
-    reference_mode=verilator
+    reference_mode=${benchmark_modes[0]}
     if [[ "$mode" == *-8threads ]]; then reference_mode=verilator-8threads; fi
     if [[ "$mode" != "$reference_mode" && -z ${references[$reference_mode]:-} ]]; then
         printf '%s\t%s\t-\t-\t-\tNO VALIDATED REFERENCE\t-\n' "$mode" "$build_seconds" >> "$results"
