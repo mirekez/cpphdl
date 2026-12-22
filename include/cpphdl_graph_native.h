@@ -1,9 +1,11 @@
 #pragma once
 
 #include "cpphdl_graph.h"
+#include <bit>
 #include <charconv>
 #include <numeric>
 #include <filesystem>
+#include <limits>
 #include <string_view>
 
 namespace cpphdl::graph {
@@ -481,6 +483,244 @@ inline bool nativeFoldEventHistories(Graph& graph) {
     return true;
 }
 
+// Recover equality decoders after bitwise simplification has replaced the
+// zero lanes of (word ^ literal) with direct wires. This also exposes shared
+// selectors in case statements, even when the key is a concatenation.
+inline bool nativeFoldDecoders(Graph& graph, const std::vector<size_t>& order) {
+    auto inversion = [&](Bit bit) -> std::optional<Bit> {
+        if (bit < 2) return {};
+        const auto& node = graph.nodes[Graph::owner(bit)];
+        if (node.op != "xor") return {};
+        const auto lane = Graph::lane(bit);
+        if (node.left[lane] == 1) return node.right[lane];
+        if (node.right[lane] == 1) return node.left[lane];
+        return {};
+    };
+    bool changed = false;
+    for (auto i : order) {
+        auto& node = graph.nodes[i];
+        if (node.op != "xor" || node.width != 1) continue;
+        auto negated = inversion((i + 1) * 64 + 2);
+        if (!negated || *negated < 2) continue;
+        const auto& reduction = graph.nodes[Graph::owner(*negated)];
+        if (reduction.op != "any" || reduction.left.size() > 64) continue;
+        Value key, expected;
+        for (auto bit : reduction.left) {
+            auto source = inversion(bit);
+            key.push_back(source.value_or(bit));
+            expected.push_back(source.has_value());
+        }
+        node.op = "eq";
+        node.left = std::move(key);
+        node.right = std::move(expected);
+        changed = true;
+    }
+    // For dense decoders, turn a priority chain into an indexed word slice.
+    // Follow only complete words with the identical key. Keep the outer
+    // (highest priority) arm for duplicate labels and fill holes with the
+    // original default. Bound the expansion by the number of existing arms.
+    std::set<size_t> consumed;
+    for (auto it = order.rbegin(); it != order.rend(); ++it) {
+        auto& root = graph.nodes[*it];
+        if ((root.op != "mux" && !(root.op == "or" && root.width == 1)) || consumed.count(*it)) continue;
+        const auto width = root.width;
+        Value key, fallback;
+        struct Arm { Value data; Bit selector; };
+        std::map<uint64_t, Arm> arms;
+        size_t cursor = *it;
+        for (;;) {
+            const auto& mux = graph.nodes[cursor];
+            // A Boolean OR chain is a decoder with a constant true arm.
+            const bool disjunction = mux.op == "or" && width == 1 && mux.right.size() == 1;
+            if (!disjunction && (mux.op != "mux" || mux.select.size() != 1)) break;
+            auto selector = disjunction ? mux.right.front() : mux.select.front();
+            if (selector < 2) break;
+            const auto& test = graph.nodes[Graph::owner(selector)];
+            if (test.op != "eq" || test.width != 1 || test.left.empty() || test.left.size() != test.right.size()) break;
+            auto label = number(test.right);
+            if (!label || (!key.empty() && key != test.left)) break;
+            key = test.left;
+            arms.try_emplace(*label, Arm{disjunction ? Value{1} : mux.left, selector});
+            consumed.insert(cursor);
+            fallback = disjunction ? mux.left : mux.right;
+            auto producer = std::find_if(fallback.begin(), fallback.end(), [](Bit b) { return b > 1; });
+            if (producer == fallback.end()) break;
+            cursor = Graph::owner(*producer);
+            if (graph.nodes[cursor].width != width || consumed.count(cursor)) break;
+            unsigned lane = 0;
+            while (lane < width && graph.resolve((cursor + 1) * 64 + 2 + lane) == fallback[lane]) ++lane;
+            if (lane != width) break;
+        }
+        if (arms.size() < 4) continue;
+        if (key.size() > 8 || (size_t(1) << key.size()) > 2 * arms.size()) {
+            // Sparse decoders often map many labels to the same value.
+            // Equality on one key makes distinct labels mutually exclusive.
+            std::map<Value, std::vector<uint64_t>> predicates;
+            for (const auto& [label, arm] : arms)
+                if (arm.data != fallback) predicates[arm.data].push_back(label);
+            if (predicates.size() == arms.size()) continue;
+            auto result = fallback;
+            for (const auto& [value, labels] : predicates) {
+                // A constant set can be tested with one packed bit lookup.
+                // Use no more table words than the comparisons it replaces.
+                if (key.size() <= 12 && labels.size() >= 4 && (size_t(1) << key.size()) <= 64 * labels.size()) {
+                    Value table(size_t(1) << key.size(), 0);
+                    for (auto label : labels) table[label] = 1;
+                    auto hit = graph.add("word_slice", 1, std::move(table), key);
+                    result = graph.mux(hit, value, result);
+                    continue;
+                }
+                Value matches{0};
+                for (size_t first = 0, end; first < labels.size(); first = end) {
+                    end = first + 1;
+                    while (end < labels.size() && labels[end] == labels[end - 1] + 1) ++end;
+                    Value test{arms.at(labels[first]).selector};
+                    if (end - first > 1) {
+                        // Unsigned subtraction wraps below the first label.
+                        const auto bits = unsigned(key.size());
+                        if (end - first > mask(bits)) { matches = {1}; break; }
+                        auto offset = graph.binary("sub", key, constant(labels[first], bits), bits);
+                        test = graph.binary("lt", offset, constant(end - first, bits), 1);
+                    }
+                    matches = graph.binary("or", matches, test, 1);
+                }
+                result = graph.mux(matches, value, result);
+            }
+            for (unsigned lane = 0; lane < width; ++lane)
+                graph.aliases.emplace((*it + 1) * 64 + 2 + lane, result[lane]);
+            changed = true;
+            continue;
+        }
+        const size_t rows = size_t(1) << key.size();
+        unsigned stride = 1;
+        Value address;
+        while (stride < width) { stride *= 2; address.push_back(0); }
+        address.insert(address.end(), key.begin(), key.end());
+        Value data(rows * stride, 0);
+        for (size_t row = 0; row < rows; ++row) {
+            const auto arm = arms.find(row);
+            const auto& value = arm == arms.end() ? fallback : arm->second.data;
+            std::copy(value.begin(), value.end(), data.begin() + row * stride);
+        }
+        root.op = "word_slice";
+        root.left = std::move(data);
+        root.right = std::move(address);
+        root.select.clear();
+        changed = true;
+    }
+    return changed;
+}
+
+inline bool nativeWholeWord(const Value& bits, unsigned width) {
+    if (bits.empty() || bits.front() < 2 || bits.size() != width || Graph::lane(bits.front())) return false;
+    for (unsigned i = 1; i < width; ++i) if (bits[i] != bits.front() + i) return false;
+    return true;
+}
+
+// Recognize aligned reads of a complete array of state words. Lay out the
+// actual registers in address order so every port can read the same bank
+// without assembling a temporary packed bit vector. Constant rows (including
+// holes) have no writer. Overlapping layouts keep the ordinary slice path.
+struct NativeRegisterBank {
+    unsigned width;
+    std::vector<uint64_t> initial;
+    std::map<size_t, size_t> rows;
+    std::vector<size_t> reads;
+};
+
+inline std::vector<NativeRegisterBank> nativeRegisterBanks(Graph& graph, const std::vector<size_t>& order) {
+    std::vector<NativeRegisterBank> banks;
+    std::map<Value, size_t> layouts;
+    std::set<size_t> used;
+    for (auto i : order) {
+        const auto& n = graph.nodes[i];
+        if (n.op != "word_slice" || !std::has_single_bit(n.width) || n.width > 64 ||
+            n.right.size() >= std::numeric_limits<size_t>::digits ||
+            n.left.size() != (size_t(1) << n.right.size()) || n.left.size() <= n.width) continue;
+        auto shift = std::countr_zero(n.width);
+        if (number(graph.resolved(slice(n.right, 0, shift))) != 0) continue;
+        auto data = graph.resolved(n.left);
+        if (auto layout = layouts.find(data); layout != layouts.end()) {
+            auto& bank = banks[layout->second];
+            if (bank.width == n.width) bank.reads.push_back(i);
+            continue;
+        }
+        NativeRegisterBank bank{n.width, {}, {}, {i}};
+        const size_t depth = data.size() / n.width;
+        for (size_t row = 0; row < depth; ++row) {
+            auto bits = slice(data, row * n.width, n.width);
+            if (auto value = number(bits)) {
+                bank.initial.push_back(*value);
+                continue;
+            }
+            if (!nativeWholeWord(bits, n.width)) break;
+            const auto word = Graph::owner(bits.front());
+            const auto& state = graph.nodes[word];
+            if (state.op != "state" || state.width != n.width || state.name == "event history" ||
+                state.name == "async reset history" || used.count(word) || !bank.rows.emplace(word, row).second) break;
+            bank.initial.push_back(number(state.left).value_or(0) & mask(n.width));
+        }
+        // Sparse decoders can turn just a few registers into large, mostly
+        // constant arrays. Limit the storage overhead to one extra row per register.
+        if (bank.initial.size() != depth || bank.rows.size() < 2 || bank.rows.size() < depth / 2) continue;
+        for (auto [word, row] : bank.rows) used.insert(word);
+        layouts.emplace(std::move(data), banks.size());
+        banks.push_back(std::move(bank));
+    }
+    return banks;
+}
+
+// A mux with a constant arm feeding many equality tests is a gated
+// decoder. Specialize one commit path on its guard so the C++ compiler
+// can propagate the inactive value through the entire downstream cone.
+struct NativeDecoderGuard {
+    Bit bit = 0;
+    bool inactive = false;
+    std::set<size_t> dependencies;
+};
+
+inline NativeDecoderGuard nativeDecoderGuard(Graph& graph, const std::vector<size_t>& work,
+                                             const std::vector<bool>& settled) {
+    std::map<size_t, size_t> comparisons;
+    for (auto i : work) {
+        const auto& n = graph.nodes[i];
+        if (settled[i] || n.op != "eq") continue;
+        auto key = graph.resolved(n.left), label = graph.resolved(n.right);
+        if (number(key)) std::swap(key, label);
+        if (key.empty() || key[0] < 2 || !number(label)) continue;
+        const auto index = Graph::owner(key[0]);
+        const auto& mux = graph.nodes[index];
+        if (mux.op == "mux" && !settled[index] && mux.select.size() == 1 && nativeWholeWord(key, mux.width))
+            ++comparisons[index];
+    }
+    NativeDecoderGuard best;
+    // Bound code growth to one extra specialization, and only duplicate
+    // cheap combinational guard logic. Settled values are already published.
+    size_t minimum = 16;
+    for (auto [index, count] : comparisons) {
+        if (count < minimum) continue;
+        const auto& mux = graph.nodes[index];
+        NativeDecoderGuard candidate{graph.resolve(mux.select.front()), bool(number(graph.resolved(mux.left))), {}};
+        if (candidate.bit < 2 || (!candidate.inactive && !number(graph.resolved(mux.right)))) continue;
+        auto visit = [&](auto&& self, Bit bit) -> bool {
+            if (bit < 2) return true;
+            const auto i = Graph::owner(bit);
+            const auto& node = graph.nodes[i];
+            if (settled[i] || node.op == "state" || node.op == "input") return true;
+            if (!candidate.dependencies.insert(i).second) return true;
+            if (candidate.dependencies.size() > count / 2 || node.hostEffect() || node.validation() ||
+                node.op == "memory_read" || node.op.starts_with("fp_")) return false;
+            for (auto bits : {&node.left, &node.right, &node.select})
+                for (auto b : *bits) if (!self(self, graph.resolve(b))) return false;
+            return true;
+        };
+        if (!visit(visit, candidate.bit)) continue;
+        minimum = count + 1;
+        best = std::move(candidate);
+    }
+    return best;
+}
+
 struct NativeInputEvent {
     Bit input;
     bool rising = false, falling = false;
@@ -727,13 +967,16 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
         }
         for(const auto& state:states)if(nodes[owner(state.bits.at(0))].name.rfind("SV blocking storage:", 0) == 0)
             throw std::runtime_error("observable clocked blocking storage is not supported: "+nodes[owner(state.bits.at(0))].name);
+        if (guardChunkCalls && nativeFoldDecoders(*this, order)) order = dependencyOrder();
         const auto inputEvents = quietEvents ? std::map<Bit, NativeInputEvent>{} : nativeInputEvents(*this, order);
+        constexpr size_t serialThreshold = 4096;
         // If all the logic fits in one work unit, there are no independent
         // units to skip on an active edge. Keep intermediates and next values
         // local to the function instead of tracking their changes in storage.
         // Bound sink expansion too (e.g. a few nodes driving a very wide bus).
         bool direct = writeTracking && guardChunkCalls && !inputEvents.empty() &&
                       !hostOverlap && !ownedMemories && !parallelRoots && scopedChunkSizes.empty();
+        bool fusePhases = false;
         if (direct) {
             const size_t operations = std::count_if(order.begin(), order.end(), [&](size_t i) {
                 return nodes[i].op != "input" && nodes[i].op != "state";
@@ -742,10 +985,15 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
             for (const auto& state : states) sinks += (state.bits.size()+63)/64;
             for (const auto& port : ports) if (!port.input) sinks += (port.bits.size()+31)/32;
             for (const auto& write : memoryWrites) sinks += (write.data.size()+63)/64;
-            direct = operations <= chunkSize && sinks <= chunkSize;
+            const bool bounded = operations + sinks < serialThreshold && sinks <= chunkSize;
+            direct = (operations <= chunkSize && sinks <= chunkSize) || (requestedTasks > 1 && bounded);
+            // For a bounded serial schedule, cache the output cone as a
+            // unit. The rest runs only on active edges. Its intermediates
+            // never need per-node change tracking or next-word memoization.
+            fusePhases = !direct && requestedTasks == 1 && bounded;
         }
         size_t cachedNextWords=0;
-        if (memoizeNextWords && !(direct && requestedTasks == 1)) {
+        if (memoizeNextWords && !fusePhases && !(direct && requestedTasks == 1)) {
             // A register word can gather many scattered producer bits. Put
             // that assembly in the cached combinational schedule, rather
             // than reconstructing it in every commit sink. The identity
@@ -840,7 +1088,17 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
         std::vector<int64_t> chunkOf(nodes.size(), -1);
         std::vector<std::vector<size_t>> taskChunks(taskNodes.size());
         std::vector<bool> settleChunks;
-        if (chunkSize) {
+        if (fusePhases) {
+            // Settling is closed over all dependencies. Cache that cone and
+            // emit the remaining logic locally in the commit function.
+            for (auto i : taskNodes.front()) if (settleLive[i]) {
+                if (settleChunks.empty()) {
+                    taskChunks.front().push_back(0);
+                    settleChunks.push_back(true);
+                }
+                chunkOf[i] = 0;
+            }
+        } else if (chunkSize) {
             auto inScope = [&](size_t index, std::string_view scope) {
                 return nativeScopeContains(scope, nodes[index].scope);
             };
@@ -892,17 +1150,30 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
         std::set<int64_t> workOnlyChunks;
         for (auto index : order) if (chunkOf[index] >= 0 && !settleLive[index])
             workOnlyChunks.insert(chunkOf[index]);
-        // RAM contents can change even when an address is unchanged. Always
-        // reevaluate chunks containing mutable loads, then propagate their
-        // exact output changes through the ordinary cache dependencies.
+        // A model exposes its RAM arrays to the host. Track the words that
+        // actually feed cached reads, including writes through saved host
+        // references. The address cone already invalidates a load on a move.
+        // Constant-address RTL arrays need only one sample per distinct word.
+        using MemoryWord = std::tuple<size_t,uint64_t,uint64_t>;
+        std::map<MemoryWord,std::set<int64_t>> fixedReads;
+        std::map<size_t,size_t> indexedReads;
         std::set<int64_t> mutableReadChunks;
         std::map<size_t,std::set<int64_t>> memoryReadChunks;
         if(memoizeChunks)for(const auto& task:taskNodes)for(auto index:task)
-            if(nodes[index].op=="memory_read") {
+            if(chunkOf[index] >= 0 && nodes[index].op=="memory_read") {
                 auto identity=number(nodes[index].right);
                 if(identity && memories.at(*identity).contents.empty()) {
                     mutableReadChunks.insert(chunkOf[index]);
                     memoryReadChunks[*identity].insert(chunkOf[index]);
+                    if (!ownedMemories && !(direct && threads == 1)) {
+                        const auto address = number(resolved(nodes[index].left));
+                        const auto word = number(nodes[index].select);
+                        if (!word || *word >= (memories[*identity].width + 63) / 64)
+                            throw std::runtime_error("invalid graph memory read");
+                        if (!address) indexedReads.emplace(index, indexedReads.size());
+                        else if (*address < memories[*identity].depth)
+                            fixedReads[{*identity, *address, *word}].insert(chunkOf[index]);
+                    }
                 }
             }
         // Earlier writes with identical address, enable, edge and width cannot
@@ -1056,7 +1327,7 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
             std::all_of(states.begin(),states.end(),[](const auto& state){return state.clock<0;});
         const bool cachedStateTransactions=cacheStateUpdates&&threads>1;
         // Quiet-event advancement can update a history word outside commit.
-        const bool cachedScalarState=cacheStateUpdates&&threads==1&&!states.empty()&&!quietEvents&&!direct;
+        const bool cachedScalarState=cacheStateUpdates&&threads==1&&!states.empty()&&!quietEvents&&!direct&&!fusePhases;
         struct StateGroup {
             unsigned lane; std::vector<size_t> updates; std::set<size_t> words; size_t chunk;
             std::vector<Value> triggers,resets; bool alwaysActive=false;
@@ -1158,11 +1429,9 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
 
         std::map<int64_t,std::map<size_t,uint64_t>> chunkInputs;
         const bool adaptiveDispatch = memoizeChunks && threads > 1 && !hostOverlap;
-        // The parallel executor already falls back to serial dispatch below
-        // this activity limit. Only fuse when even the fully active schedule
-        // (including replicated cones) remains below that limit.
-        constexpr size_t serialThreshold = 4096;
-        if (threads > 1 && scheduledNodes >= serialThreshold) direct = false;
+        // Replicas are an expense of the parallel plan, not additional useful
+        // work. Bound the serial cost by the unreplicated dependency order.
+        if (threads > 1 && directOrder.size() >= serialThreshold) direct = false;
         std::map<int64_t,std::pair<size_t,size_t>> chunkWork;
         if (adaptiveDispatch) for (size_t task=0;task<taskNodes.size();++task)
             for (auto index:taskNodes[task]) {
@@ -1341,12 +1610,33 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
         for(size_t memory=0;memory<memories.size();++memory)if(cachedMemoryCommits[memory])
             output << "bool __cpphdl_memory_dirty" << memory << "=true, __cpphdl_memory_apply" << memory << "=false;\n"
                    << "std::array<uint64_t," << (memoryWriteGroups[memory].size()+63)/64 << "> __cpphdl_memory_key" << memory << "{};\n";
+        if (!fixedReads.empty())
+            output << "std::array<uint64_t," << fixedReads.size() << "> __cpphdl_fixed_reads{};\n";
+        if (!indexedReads.empty())
+            output << "struct __cpphdl_Read { uint64_t address, value; };\n"
+                   << "std::array<__cpphdl_Read," << indexedReads.size() << "> __cpphdl_indexed_reads{};\n";
         output << "void __cpphdl_invalidate_memories() {\n";
         for(size_t memory=0;memory<memories.size();++memory)if(cachedMemoryCommits[memory])
             output << "__cpphdl_memory_dirty" << memory << "=true;\n";
         for(auto chunk:mutableReadChunks)invalidateMemoryChunk(chunk);
         output << "}\nvoid __cpphdl_refresh_memory_chunks() {\n";
-        if(!ownedMemories)output << "__cpphdl_invalidate_memories();\n";
+        size_t fixedSlot = 0;
+        for (const auto& [key, readers] : fixedReads) {
+            const auto [memory, row, word] = key;
+            output << "{ auto& saved = __cpphdl_fixed_reads[" << fixedSlot++ << "];\n"
+                   << "const auto current = memory" << memory << '[' << row << "ull][" << word << "];\n"
+                   << "if (current != saved) { saved = current;\n";
+            for (auto chunk : readers) invalidateMemoryChunk(chunk);
+            output << "} }\n";
+        }
+        for (const auto& [index, slot] : indexedReads) {
+            const auto memory = *number(nodes[index].right);
+            output << "{ const auto& read = __cpphdl_indexed_reads[" << slot << "];\n"
+                   << "if (read.address < " << memories[memory].depth << "ull && read.value != memory"
+                   << memory << "[read.address][" << *number(nodes[index].select) << "]) {\n";
+            invalidateMemoryChunk(chunkOf[index]);
+            output << "} }\n";
+        }
         output << "}\n";
         std::string pendingResets="bool __cpphdl_pending_async_reset() const { return false";
         for(const auto& port:ports)if(!port.input && port.name.rfind("__cpphdl_async_reset_", 0) == 0) {
@@ -1400,6 +1690,21 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
         auto stateStorageWidth = [](unsigned width) {
             return width <= 8 ? 8u : width <= 16 ? 16u : width <= 32 ? 32u : 64u;
         };
+        std::map<size_t, std::string> bankReads, bankWords, bankDeclarations;
+        if (fusePhases) for (const auto& bank : nativeRegisterBanks(*this, order)) {
+            const auto name = "__cpphdl_bank_" + std::to_string(bank.reads.front());
+            // Keep the bank at the first register's position in the normal
+            // width-grouped layout. All writes still use the original snapshots.
+            std::ostringstream declaration;
+            declaration << "uint" << stateStorageWidth(bank.width) << "_t " << name << '[' << bank.initial.size() << "] = {";
+            for (auto value : bank.initial) declaration << value << "ull,";
+            bankDeclarations[bank.rows.begin()->first] = declaration.str() + "};\n";
+            for (auto [word, row] : bank.rows) {
+                bankWords[word] = name + "[" + std::to_string(row) + "]";
+                names[word] = "uint64_t(" + bankWords[word] + ")";
+            }
+            for (auto index : bank.reads) bankReads[index] = name;
+        }
         // Aliasing/packing leaves old state nodes outside the live schedule.
         // Streaming metadata prevents graph compaction, so filter storage.
         if (threads > 1) {
@@ -1430,6 +1735,10 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
         } else for (unsigned storageWidth : {64u, 32u, 16u, 8u})
             for (size_t index = 0; index < nodes.size(); ++index)
                 if (nodes[index].op == "state" && storedState[index] && stateStorageWidth(nodes[index].width) == storageWidth) {
+                    if (bankWords.count(index)) {
+                        if (bankDeclarations.count(index)) output << bankDeclarations.at(index);
+                        continue;
+                    }
                     auto field = "state" + std::to_string(index);
                     names[index] = "uint64_t(" + field + ")";
                     output << "uint" << storageWidth << "_t " << field << " = "
@@ -1515,7 +1824,7 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
                         sharedSlots.emplace(index, sharedSlots.size());
                 }
             };
-            for (auto index : order) if (chunkOf[index] >= 0)
+            for (auto index : order) if (chunkOf[index] >= 0 || fusePhases)
                 for (const auto* bits : {&nodes[index].left, &nodes[index].right, &nodes[index].select})
                     retain(*bits, chunkOf[index]);
             for (const auto& port : ports) if (!port.input) retain(port.bits);
@@ -1569,6 +1878,7 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
         auto declaration = [&](size_t index) {
             return (!localValues && sharedSlots.count(index)) || !settleLive[index] ? "" : "const uint64_t ";
         };
+        NativeDecoderGuard decoder;
         auto assembly = [&](Value value) {
             value = resolved(value);
             if (value.size() > 64) throw std::runtime_error("wide assembly");
@@ -1869,7 +2179,7 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
             output << "}\n";
             }
         }
-        auto deltaTracked = [&](size_t index) {return !localValues&&memoizeDeltas&&(chunkConsumers.count(index)||statePayloads.count(index));};
+        auto deltaTracked = [&](size_t index) {return !localValues&&!fusePhases&&memoizeDeltas&&(chunkConsumers.count(index)||statePayloads.count(index));};
         auto rememberPrevious = [&](size_t index) {
             if(deltaTracked(index))output << "const uint64_t __cpphdl_before_" << index << " = " << valueName(index) << ";\n";
         };
@@ -1929,7 +2239,16 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
                 if (!node.width || node.width > 64 || node.left.size() < node.width ||
                     node.right.empty() || node.right.size() > 64 || !node.select.empty())
                     throw std::runtime_error("invalid native word slice");
-                output << "const std::array<uint64_t," << (node.left.size() + 63) / 64 << "> slice" << index << " = {";
+                if (auto bank = bankReads.find(index); bank != bankReads.end()) {
+                    const auto shift = std::countr_zero(node.width);
+                    output << declaration(index) << valueName(index) << " = " << bank->second << '['
+                           << assembly(slice(node.right, shift, node.right.size() - shift)) << "];\n";
+                    publishDelta(index);
+                    return;
+                }
+                const bool literal = std::all_of(node.left.begin(), node.left.end(), [](Bit bit) { return bit < 2; });
+                output << (literal ? "static constexpr " : "const ") << "std::array<uint64_t,"
+                       << (node.left.size() + 63) / 64 << "> slice" << index << " = {";
                 for (unsigned offset = 0; offset < node.left.size(); offset += 64)
                     output << (offset ? "," : "")
                            << assembly(slice(node.left, offset, std::min<size_t>(64, node.left.size() - offset)));
@@ -1946,6 +2265,9 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
                 auto address = assembly(node.left);
                 output << declaration(index) << valueName(index) << " = " << address << " < " << memories[*memory].depth
                        << "ull ? memory" << *memory << '[' << address << "][" << *word << "] : 0ull;\n";
+                if (!localValues && indexedReads.count(index))
+                    output << "__cpphdl_indexed_reads[" << indexedReads.at(index) << "] = {"
+                           << address << ", " << valueName(index) << "};\n";
                 publishDelta(index);
                 return;
             }
@@ -2040,7 +2362,12 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
                 }
             }
             else if (op == "host_random") expr = "Commit && " + assembly(node.select) + " ? uint64_t(::random()) : 0ull";
-            else if (op == "mux") expr = assembly(node.select) + " ? " + left + " : " + right;
+            else if (op == "mux") {
+                auto select = assembly(node.select);
+                if (decoder.bit && resolved(node.select) == Value{decoder.bit})
+                    select = "(__cpphdl_inactive ? " + std::to_string(decoder.inactive) + " : " + select + ")";
+                expr = select + " ? " + left + " : " + right;
+            }
             else if (op == "any") expr = left + " != 0";
             else if (op == "all") expr = left + " == " + std::to_string(mask(node.left.size())) + "ull";
             else if (op == "parity") expr = "__builtin_parityll(" + left + ")";
@@ -2090,6 +2417,7 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
         for (auto index : order) {
             const auto& node = nodes[index];
             if (node.op == "state" || node.op == "input" || node.validation()) continue;
+            if (fusePhases && !settleLive[index]) continue;
             if (chunkSize && !localValues && chunkOf[index] != previousChunk) {
                 if (chunks) closeChunk();
                 if (splitChunks) {
@@ -2626,11 +2954,14 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
                 output << "__cpphdl_threads->" << (dynamicTasks?"runTasks":"run")
                        << "(this, &Model::__cpphdl_lane<Commit>, __cpphdl_task_count);\n";
                 output << "}\n";
-                if (adaptiveDispatch)
+                if (adaptiveDispatch) {
                     output << "uint64_t active_nodes = 0;\n"
-                              "for(const auto& activity:__cpphdl_activity) active_nodes += activity.nodes;\n"
-                              "__cpphdl_serial_dispatch = active_nodes < " << serialThreshold << ";\n"
+                              "for(const auto& activity:__cpphdl_activity) active_nodes += activity.nodes;\n";
+                    if (direct)
+                        output << "if(active_nodes > " << directOrder.size() << ") active_nodes = " << directOrder.size() << ";\n";
+                    output << "__cpphdl_serial_dispatch = active_nodes < " << serialThreshold << ";\n"
                               "__cpphdl_serial_by_phase[Commit] = __cpphdl_serial_dispatch;\n";
+                }
                 output << "__cpphdl_publish(Commit);\nif constexpr(Commit) __cpphdl_commit();\n}\n";
                 if (hostOverlap) {
                     // Host continuation may only consume the published ports
@@ -2707,8 +3038,9 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
                        << assembly(slice(state.next, offset, std::min<size_t>(64,state.next.size()-offset))) << ";\n";
         };
         auto commitStateWord = [&](size_t producer, const std::string& next, unsigned offset) {
-            const auto target = (threads > 1 ? "__cpphdl_state[__cpphdl_current].state" : "state") + std::to_string(producer);
-            if (!direct && writeTracking && chunkConsumers.count(producer)) {
+            const auto target = bankWords.count(producer) ? bankWords.at(producer) :
+                (threads > 1 ? "__cpphdl_state[__cpphdl_current].state" : "state") + std::to_string(producer);
+            if (!direct && !fusePhases && writeTracking && chunkConsumers.count(producer)) {
                 const auto delta = "delta" + std::to_string(offset);
                 output << "const uint64_t " << delta << " = uint64_t(" << target << ") ^ " << next << ";\n"
                        << "if(" << delta << ") {\n";
@@ -2797,6 +3129,20 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
                 if(guardChunkCalls)output << "if(__cpphdl_dirty[" << dirtySlot(index) << "].pending[" << phase << "]) ";
                 output << "__cpphdl_chunk_" << index << '<' << phase << ">();\n";
             }
+            if (fusePhases) {
+                auto guard = nativeDecoderGuard(*this, taskNodes.front(), settleLive);
+                if (guard.bit) {
+                    output << "if constexpr(Commit) {\n";
+                    for (auto index : taskNodes.front())
+                        if (guard.dependencies.count(index)) emitScheduledNode(index);
+                    output << "if(" << assembly({guard.bit}) << " == " << guard.inactive
+                           << ") return __cpphdl_compute<true,true>();\n}\n"
+                              "__cpphdl_compute<Commit,false>();\n}\n"
+                              "template<bool Commit,bool __cpphdl_inactive> [[gnu::noinline]] void __cpphdl_compute() {\n";
+                    decoder = std::move(guard);
+                }
+                for (auto index : taskNodes.front()) if (!settleLive[index]) emitScheduledNode(index);
+            }
         }
         for (const auto& node : nodes) if (node.validation())
             output << "if(Commit && " << assembly(node.left) << ") throw std::runtime_error("
@@ -2865,6 +3211,7 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
                 output << "__cpphdl_commit_state_" << batch << "();\n";
             }
         } else for (size_t index = 0; index < states.size(); ++index) commitState(index);
+        if (fusePhases) output << "__cpphdl_invalidate_state();\n";
         for (size_t i = 0; i < clocks.size(); ++i)
             output << "__cpphdl_previous_clock_" << i << " = " << clocks[i].name << ";\n";
         output << "}\n}\nvoid eval(bool commit = false) { if(commit) evaluate<true>(); else evaluate<false>(); }\n";

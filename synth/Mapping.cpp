@@ -9,6 +9,7 @@ class Mapper {
     Graph source, out;
     KeepBoxes boxes;
     bool partial = false;
+    bool preserveRam = false;
     std::set<size_t> expanded;
     std::map<Bit, Bit> mapped;
     std::map<std::tuple<std::string, std::string, Bit, Bit, Bit>, Bit> common;
@@ -168,9 +169,9 @@ class Mapper {
         for (size_t i = 0; i < result.size(); ++i) mapped[(index + 1) * 64 + 2 + i] = result[i];
     }
 public:
-    explicit Mapper(Graph g) : source(std::move(g)), boxes(source) {}
+    Mapper(Graph g, bool keepRam) : source(std::move(g)), boxes(source), preserveRam(keepRam) {}
     Mapper(Graph g, const std::set<size_t>& operations)
-        : source(std::move(g)), boxes(source), partial(true), expanded(operations) {}
+        : source(std::move(g)), boxes(source), partial(true), preserveRam(true), expanded(operations) {}
     Graph run() {
         source.validateClocks();
         out.clockContract = source.clockContract; out.clocks = source.clocks; out.attributes = source.attributes;
@@ -184,8 +185,8 @@ public:
                 bind(n, bits);
             }
         }
-        if (partial) out.memories = source.memories;
-        if (!partial) for (const auto& memory : source.memories) {
+        if (preserveRam) out.memories = source.memories;
+        else for (const auto& memory : source.memories) {
             if (memory.depth > 1048576 || memory.width * memory.depth > 16777216)
                 throw std::runtime_error("generic gate memory exceeds 16M bits; use an explicit technology memory box");
             memories.emplace_back();
@@ -208,7 +209,8 @@ public:
             const auto& op = node.op;
             unsigned width = node.width;
             Value result;
-            if (op == "blackbox" || boxes.owner.count(n) || (partial && !expanded.count(n))) result = out.add(op, width, a, b, s, node.name);
+            if (op == "blackbox" || boxes.owner.count(n) || (partial && !expanded.count(n)) ||
+                (preserveRam && op == "memory_read")) result = out.add(op, width, a, b, s, node.name);
             else if (op == "memory_read") {
                 auto memory = number(node.right), part = number(node.select);
                 if (!memory || !part || *memory >= memories.size()) throw std::runtime_error("invalid mapped memory read");
@@ -251,7 +253,7 @@ public:
         for (const auto& state : source.states)
             out.states.push_back({value(state.bits), value(state.next), value(state.trigger), state.clock, state.falling,
                                   value(state.reset), value(state.resetValue)});
-        if (partial) {
+        if (preserveRam) {
             for (const auto& write : source.memoryWrites)
                 out.memoryWrites.push_back({write.memory, value(write.address), value(write.data), value(write.enabled), write.clock, write.falling});
             for (const auto& access : source.memoryAccesses)
@@ -279,7 +281,7 @@ public:
     }
 };
 }
-Graph mapGates(Graph graph) { graph.optimize(); return Mapper(std::move(graph)).run(); }
+Graph mapGates(Graph graph, bool preserveRam) { graph.optimize(); return Mapper(std::move(graph), preserveRam).run(); }
 Graph expandGates(Graph graph, const std::set<size_t>& operations) { return Mapper(std::move(graph), operations).run(); }
 
 void writeGateReport(Graph& graph, const std::string& path, const std::string& module) {
@@ -319,7 +321,9 @@ void writeGateReport(Graph& graph, const std::string& path, const std::string& m
             << std::quoted("$_" + kind + "_") << ",\"connections\":{\"A\":";
         bits(node.left); out << ",\"B\":"; bits(node.right);
         if (!node.select.empty()) { out << ",\"S\":"; bits(node.select); }
-        out << ",\"Y\":"; bits({(n+1)*64+2}); out << "}}"; comma = true;
+        Value result;
+        for (unsigned bit = 0; bit < node.width; ++bit) result.push_back((n+1)*64+2+bit);
+        out << ",\"Y\":"; bits(result); out << "}}"; comma = true;
     }
     for (size_t n = 0; n < boxes.boxes.size(); ++n) if (!boxes.boxes[n].outputs.empty()) {
         out << (comma ? "," : "") << std::quoted("box" + std::to_string(n)) << ":{\"type\":" << std::quoted(boxes.boxes[n].module) << ",\"connections\":{\"box_in\":";
@@ -341,6 +345,12 @@ void writeGateReport(Graph& graph, const std::string& path, const std::string& m
             << (state.falling ? "N" : "P") << "_\",\"connections\":{\"C\":[" << (uint64_t(1) << 63) + std::max(0, state.clock) << ']';
         if (!state.reset.empty()) { out << ",\"R\":"; bits(state.reset); }
         out << ",\"D\":"; bits({state.next[i]}); out << ",\"Q\":"; bits({state.bits[i]}); out << "}}"; comma = true;
+    }
+    out << "},\"memories\":{";
+    for (size_t n = 0; n < graph.memories.size(); ++n) {
+        const auto& memory = graph.memories[n];
+        out << (n ? "," : "") << std::quoted(memory.name) << ":{\"width\":" << memory.width
+            << ",\"depth\":" << memory.depth << '}';
     }
     out << "}}}}\n";
     if (!out) throw std::runtime_error("cannot write gate mapping report");

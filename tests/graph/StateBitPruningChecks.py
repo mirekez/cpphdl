@@ -79,13 +79,18 @@ void whole_ram_output() {
  auto high=g.add("memory_read",1,address,constant(0,64),constant(1,64));
  Value read=low;read.insert(read.end(),high.begin(),high.end());
  auto s=g.wire(65,"ram_output","state");
- g.states.push_back({s,g.mux(enable,read,s),{1},0});
+ auto active=input(g,"active",1);
+ g.states.push_back({s,g.mux(active,g.mux(enable,read,s),s),{1},0});
  g.ports.push_back({"one_bit",{s[64]},false});
  g.optimize();g.dependencyOrder();
  assert(synchronousRead(g,g.states[0]).has_value());
+ assert(synchronousRead(g,g.states[0])->enable.size()==2);
  assert(pruneUnusedStateBits(g)==0);
  assert(g.states.size()==1 && g.states[0].bits.size()==65);
  assert(synchronousRead(g,g.states[0]).has_value());
+ // An outer clear must never be mistaken for a clock enable.
+ g.states[0].next=g.mux(active,g.mux(enable,read,s),Value(65,0));
+ assert(!synchronousRead(g,g.states[0]));
 }
 void duplicate_owner_conservative() {
  auto g=base();auto data=input(g,"data",1),s=g.wire(1,"shared","state");

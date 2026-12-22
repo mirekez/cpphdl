@@ -273,17 +273,29 @@ static std::string buildVerilog(Graph& graph, const std::string& module, std::st
                     if (port.input && graph.resolved(port.bits) == graph.resolved(state.reset)) reset = identifier(port.name);
                 if (reset.empty()) throw std::runtime_error("asynchronous reset input port not found");
             }
+            const size_t index=entry-graph.states.data();
+            auto read=synchronousReads.find(index);
+            const auto word="__cpphdl_ram_word_"+std::to_string(index);
+            const auto valid="__cpphdl_ram_valid_"+std::to_string(index);
+            if (read!=synchronousReads.end())
+                out << "reg [" << state.bits.size()-1 << ":0] " << word << ";\nreg " << valid << ";\n";
             out << "always @(" << (falling ? "negedge " : "posedge ") << identifier(clocks[clock].name);
             if (!reset.empty()) out << " or posedge " << reset;
             out << ") begin\n";
             if (!reset.empty())
                 out << "  if (" << reset << ") " << bits(state.bits) << " <= " << bits(state.resetValue) << ";\n  else ";
-            auto read=synchronousReads.find(size_t(entry-graph.states.data()));
             if(read!=synchronousReads.end()) {
                 const auto& r=read->second;const auto& memory=graph.memories[r.memory];
-                out << "  if (" << bits(r.enable) << ") " << bits(state.bits) << " <= "
-                    << bits(r.address) << " < 64'd" << memory.depth << " ? __cpphdl_memory_" << r.memory
-                    << "[" << memoryIndex(r.memory,r.address) << "] : " << memory.width << "'d0;\nend\n";
+                // Keep the bounds mux off the RAM-to-register connection.
+                // Hold data and validity together on stalls, returning zero
+                // for out-of-range reads without adding a clock of latency.
+                out << "  if (&" << bits(r.enable) << ") begin\n"
+                    << "    " << word << " <= __cpphdl_memory_" << r.memory
+                    << "[" << memoryIndex(r.memory,r.address) << "];\n"
+                    << "    " << valid << " <= " << bits(r.address) << " < 64'd" << memory.depth << ";\n"
+                    << "  end\nend\n"
+                    << "always @* " << bits(state.bits) << " = " << valid << " ? " << word
+                    << " : " << memory.width << "'d0;\n";
             } else out << "  " << bits(state.bits) << " <= " << bits(state.next) << ";\nend\n";
         }
         bool opened = false;

@@ -16,13 +16,19 @@ inline std::optional<SynchronousRead> synchronousRead(graph::Graph& g, const gra
     std::optional<SynchronousRead> match;
     for (size_t i=0;i<s.next.size();++i) {
         auto bit=g.resolve(s.next[i]);
-        Value enable{1};
-        if (bit>1 && g.nodes[Graph::owner(bit)].op=="mux") {
+        // Nested module and read enables commonly lower as
+        // active ? (read_en ? memory[addr] : q) : q. Only peel
+        // muxes whose inactive input holds this exact state lane.
+        Value enable;
+        while (bit>1 && g.nodes[Graph::owner(bit)].op=="mux") {
             const auto& mux=g.nodes[Graph::owner(bit)];auto lane=Graph::lane(bit);
             if (lane>=mux.left.size() || lane>=mux.right.size() ||
                 g.resolve(mux.right[lane])!=g.resolve(s.bits[i])) return {};
-            enable=g.resolved(mux.select);bit=g.resolve(mux.left[lane]);
+            if (mux.select.size()!=1) return {};
+            enable.push_back(g.resolve(mux.select.front()));
+            bit=g.resolve(mux.left[lane]);
         }
+        if (enable.empty()) enable.push_back(1);
         if (bit<2) return {};
         const auto& read=g.nodes[Graph::owner(bit)];
         if (read.op!="memory_read") return {};

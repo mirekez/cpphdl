@@ -41,8 +41,11 @@ def main():
     parser.add_argument('--top', required=True, help='C++ root object variable or top module class')
     parser.add_argument('--module', default='SynthTop', help='output Verilog module')
     parser.add_argument('--output', required=True, type=Path, help='new or empty directory')
-    parser.add_argument('--operations-only', action='store_true',
-                        help='emit timing and operation RTL for FPGA synthesis; skip generic gate/RAM expansion')
+    mapping = parser.add_mutually_exclusive_group()
+    mapping.add_argument('--operations-only', action='store_true',
+                         help='emit timing and operation RTL for FPGA synthesis; skip generic gate/RAM expansion')
+    mapping.add_argument('--preserve-ram', action='store_true',
+                         help='emit generic gates for logic, retaining clocked RAM blocks')
     parser.add_argument('--cxx', default=os.environ.get('CXX', 'c++'))
     parser.add_argument('--tool-timeout', type=int, default=300,
                         help='maximum seconds for each external tool invocation (default: 300)')
@@ -113,7 +116,7 @@ def main():
         run([output / 'emit', output / 'operations.v', args.module, output / 'timing.json',
              output / 'retimed_graph.cc', args.retiming or 'none', str(args.clock_period_ns or 0),
              args.retime_module, str(args.delay_scale), str(args.pipeline_latency or 0), args.pipeline_enable,
-             *(['operations-only'] if args.operations_only else [])], 'emit',
+             *(['operations-only'] if args.operations_only else (['preserve-ram'] if args.preserve_ram else []))], 'emit',
             env=emitter_environment(compiler, args.tool_timeout))
         manifest['timing'] = json.loads((output / 'timing.json').read_text())
         if args.operations_only:
@@ -141,6 +144,9 @@ def main():
         if external:
             manifest['mapping'] = 'generic gates with external blackboxes; external implementations required'
             manifest['external_implementations_required'] = sorted(external)
+        if args.preserve_ram:
+            manifest['preserved_ram_blocks'] = len(design['modules'][args.module]['memories'])
+            manifest['mapping'] += '; clocked RAM blocks retained'
         manifest.update(status='complete', cells=counts)
         save()
         print(output / 'gates.v')

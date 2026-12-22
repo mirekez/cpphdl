@@ -12,7 +12,8 @@ cpphdl::graph::Graph makeGraph();
 
 int main(int argc, char** argv) {
     const bool operationsOnly=argc>9 && std::string(argv[argc-1])=="operations-only";
-    if(operationsOnly)--argc;
+    const bool preserveRam=argc>9 && std::string(argv[argc-1])=="preserve-ram";
+    if(operationsOnly || preserveRam)--argc;
     if(argc<9 || argc>11)return 2;
     try {
         auto graph = makeGraph();
@@ -98,7 +99,7 @@ int main(int argc, char** argv) {
         // keep that optional for large designs targeting technology synthesis.
         if (operationsOnly) return 0;
         auto directory = std::filesystem::path(argv[1]).parent_path();
-        auto gates = cpphdl::synth::mapGates(graph);
+        auto gates = cpphdl::synth::mapGates(graph, preserveRam);
         cpphdl::synth::emitVerilog(gates, (directory / "gates.v").string(), argv[2]);
         cpphdl::synth::writeGateReport(gates, (directory / "gates.json").string(), argv[2]);
     } catch (const std::exception& error) {
