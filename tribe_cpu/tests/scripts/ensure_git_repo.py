@@ -53,14 +53,22 @@ def _ensure_checkout(checkout: pathlib.Path, url: str, sentinel: str,
         # cpphdl repository for a non-Git directory is not.
         if not (checkout / ".git").exists() or pathlib.Path(git(checkout, "rev-parse", "--show-toplevel")).resolve() != checkout:
             raise ValueError(f"{checkout} is not an independent Git checkout")
-        current = git(checkout, "rev-parse", "HEAD")
-        if current != revision:
+        head = subprocess.run(["git", "-C", str(checkout), "rev-parse", "--verify", "--quiet", "HEAD"],
+                              text=True, capture_output=True)
+        # A failed first fetch can leave an initialized repository with no HEAD.
+        if head.returncode == 1:
+            if git(checkout, "status", "--porcelain", "--untracked-files=normal"):
+                raise ValueError(f"Refusing to populate {checkout} with local files or staged changes")
+        else:
+            head.check_returncode()
+        current = head.stdout.strip()
+        if current and current != revision:
             hint = "Run the dependency loader to select the locked revision on a clean checkout."
             if not update:
                 raise ValueError(f"Dependency revision mismatch: {checkout}: expected {revision}, found {current}. {hint}")
             if git(checkout, "status", "--porcelain", "--untracked-files=normal"):
                 raise ValueError(f"Refusing to change dirty dependency {checkout} from {current} to {revision}; preserve your edits first")
-        else:
+        elif current == revision:
             if not (checkout / sentinel).exists():
                 raise ValueError(f"Pinned checkout {checkout} is missing {sentinel}")
             # riscv-dv deliberately carries runner-generated compatibility

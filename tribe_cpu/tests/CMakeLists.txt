@@ -685,3 +685,5 @@ endfunction()
 add_soc_width_tests(256 SoC256)
 add_soc_width_tests(128 SoC128)
 add_soc_width_tests(64 SoC64)
+
+cpphdl_strip_test_executable_properties()

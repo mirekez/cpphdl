@@ -539,12 +539,12 @@ if(Python3_Interpreter_FOUND)
             --cxx "${CPPHDL_TEST_CXX}" --work "${CMAKE_CURRENT_BINARY_DIR}/wide-select-graph")
         set_tests_properties(hdlcpp_wide_select_graph PROPERTIES TIMEOUT 300)
         add_test(NAME hdlcpp_wide_concat_slice COMMAND "${Python3_EXECUTABLE}" -B
-            "${CMAKE_CURRENT_SOURCE_DIR}/hdlcpp/WideConcatSliceChecks.py"
+            "${CMAKE_CURRENT_SOURCE_DIR}/hdlcpp/ConcatChecks.py" WideConcatSlice
             --hdlcpp "$<TARGET_FILE:hdlcpp>" --cxx "${CPPHDL_TEST_CXX}"
             --work "${CMAKE_CURRENT_BINARY_DIR}/wide-concat-slice")
         set_tests_properties(hdlcpp_wide_concat_slice PROPERTIES TIMEOUT 120 LABELS "hdlcpp")
         add_test(NAME hdlcpp_concat_predicate COMMAND "${Python3_EXECUTABLE}" -B
-            "${CMAKE_CURRENT_SOURCE_DIR}/hdlcpp/ConcatPredicateChecks.py"
+            "${CMAKE_CURRENT_SOURCE_DIR}/hdlcpp/ConcatChecks.py" ConcatPredicate
             --hdlcpp "$<TARGET_FILE:hdlcpp>" --cxx "${CPPHDL_TEST_CXX}"
             --work "${CMAKE_CURRENT_BINARY_DIR}/concat-predicate")
         set_tests_properties(hdlcpp_concat_predicate PROPERTIES TIMEOUT 120 LABELS "hdlcpp")
@@ -768,7 +768,7 @@ if(Python3_Interpreter_FOUND)
         set_tests_properties(interface_hierarchy_imports_verilator PROPERTIES TIMEOUT 240)
         if(CPPHDL_BUILD_HDLCPP)
             add_test(NAME hdlcpp_wide_concat_slice_verilator COMMAND "${Python3_EXECUTABLE}" -B
-                "${CMAKE_CURRENT_SOURCE_DIR}/hdlcpp/WideConcatSliceChecks.py"
+                "${CMAKE_CURRENT_SOURCE_DIR}/hdlcpp/ConcatChecks.py" WideConcatSlice
                 --verilator "${CPPHDL_NETLIST_VERILATOR}" --cxx "${CPPHDL_TEST_CXX}"
                 --work "${CMAKE_CURRENT_BINARY_DIR}/wide-concat-slice")
             set_tests_properties(hdlcpp_wide_concat_slice_verilator PROPERTIES TIMEOUT 120 LABELS "hdlcpp")
@@ -951,7 +951,6 @@ foreach(src ${TEST_SOURCES})
 
     cpphdl_add_host_opt_flags(${target_name})
     target_compile_options(${target_name} PRIVATE "-fno-strict-aliasing")
-    cpphdl_strip_gnu_property_after_build(${target_name})
 
     cpphdl_add_converter_dependency(${target_name})
 
@@ -1674,3 +1673,5 @@ add_test(NAME combs_optimize_math_requires_combs
             -DSOURCE=${CPPHDL_OPTIMIZE_MATH_MODEL}
             -DINCLUDE_DIR=${CMAKE_SOURCE_DIR}/include
             -P ${CMAKE_CURRENT_SOURCE_DIR}/combs/ExpectOptimizeMathFailure.cmake)
+
+cpphdl_strip_test_executable_properties()

@@ -218,8 +218,10 @@ add_test(NAME hdlcpp_test_structs COMMAND test_structs)
 
 # These executables use assert for their test expectations; Release builds
 # must check them too, rather than silently turning failures into successes.
+include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/CpphdlGnuProperty.cmake")
 foreach(test_target test_combs test_modules test_structs)
     target_compile_options(${test_target} PRIVATE -UNDEBUG)
+    cpphdl_strip_gnu_property_after_build(${test_target})
 endforeach()
 
 if(Python3_Interpreter_FOUND)

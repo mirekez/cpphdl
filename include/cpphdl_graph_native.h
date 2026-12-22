@@ -1,7 +1,6 @@
 #pragma once
 
 #include "cpphdl_graph.h"
-#include <bit>
 #include <charconv>
 #include <numeric>
 #include <filesystem>
@@ -634,10 +633,10 @@ inline std::vector<NativeRegisterBank> nativeRegisterBanks(Graph& graph, const s
     std::set<size_t> used;
     for (auto i : order) {
         const auto& n = graph.nodes[i];
-        if (n.op != "word_slice" || !std::has_single_bit(n.width) || n.width > 64 ||
+        if (n.op != "word_slice" || !n.width || (n.width & (n.width - 1)) || n.width > 64 ||
             n.right.size() >= std::numeric_limits<size_t>::digits ||
             n.left.size() != (size_t(1) << n.right.size()) || n.left.size() <= n.width) continue;
-        auto shift = std::countr_zero(n.width);
+        const auto shift = __builtin_ctz(n.width);
         if (number(graph.resolved(slice(n.right, 0, shift))) != 0) continue;
         auto data = graph.resolved(n.left);
         if (auto layout = layouts.find(data); layout != layouts.end()) {
@@ -702,14 +701,15 @@ inline NativeDecoderGuard nativeDecoderGuard(Graph& graph, const std::vector<siz
         const auto& mux = graph.nodes[index];
         NativeDecoderGuard candidate{graph.resolve(mux.select.front()), bool(number(graph.resolved(mux.left))), {}};
         if (candidate.bit < 2 || (!candidate.inactive && !number(graph.resolved(mux.right)))) continue;
+        const size_t budget = count / 2;
         auto visit = [&](auto&& self, Bit bit) -> bool {
             if (bit < 2) return true;
             const auto i = Graph::owner(bit);
             const auto& node = graph.nodes[i];
             if (settled[i] || node.op == "state" || node.op == "input") return true;
             if (!candidate.dependencies.insert(i).second) return true;
-            if (candidate.dependencies.size() > count / 2 || node.hostEffect() || node.validation() ||
-                node.op == "memory_read" || node.op.starts_with("fp_")) return false;
+            if (candidate.dependencies.size() > budget || node.hostEffect() || node.validation() ||
+                node.op == "memory_read" || node.op.rfind("fp_", 0) == 0) return false;
             for (auto bits : {&node.left, &node.right, &node.select})
                 for (auto b : *bits) if (!self(self, graph.resolve(b))) return false;
             return true;
@@ -755,7 +755,7 @@ inline std::map<Bit, NativeInputEvent> nativeInputEvents(Graph& graph, const std
         }
     }
     for (const auto& port : graph.ports) {
-        if (port.input || !port.name.starts_with("__cpphdl_async_reset_")) continue;
+        if (port.input || port.name.rfind("__cpphdl_async_reset_", 0) != 0) continue;
         if (port.bits.size() != 2) return {};
         const auto found = histories.find(graph.resolve(port.bits[1]));
         if (found == histories.end() || found->second.input != graph.resolve(port.bits[0])) return {};
@@ -2240,7 +2240,7 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
                     node.right.empty() || node.right.size() > 64 || !node.select.empty())
                     throw std::runtime_error("invalid native word slice");
                 if (auto bank = bankReads.find(index); bank != bankReads.end()) {
-                    const auto shift = std::countr_zero(node.width);
+                    const auto shift = __builtin_ctz(node.width);
                     output << declaration(index) << valueName(index) << " = " << bank->second << '['
                            << assembly(slice(node.right, shift, node.right.size() - shift)) << "];\n";
                     publishDelta(index);

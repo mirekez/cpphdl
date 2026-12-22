@@ -107,7 +107,8 @@ endmodule
 ''')
         obj = work / (label + '-obj')
         run([args.verilator, '--binary', '--timing', '-j', '2', '-Wno-fatal',
-             '--top-module', 'Test', '--Mdir', obj, positive / 'Predef_pkg.sv',
+             '--top-module', 'Test', '--Mdir', obj, '-CFLAGS', '-std=c++20',
+             '-MAKEFLAGS', f'CXX={args.cxx} LINK={args.cxx}', positive / 'Predef_pkg.sv',
              positive / 'AliasPacket_pkg.sv', *sources, bench], label + '-verilator-build')
         if 'PASS generated array alias, all four indices, held response and reset' not in run([obj / 'VTest'], label + '-verilator'):
             raise RuntimeError(label + ': generated alias simulation did not check result')

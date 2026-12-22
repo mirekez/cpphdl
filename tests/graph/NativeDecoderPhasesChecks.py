@@ -183,10 +183,10 @@ with tempfile.TemporaryDirectory() as tmp:
     def run(*command):
         subprocess.run(tools.command(command), cwd=work, env=tools.env, check=True, timeout=120)
 
-    flags = [args.cxx, '-std=c++23', '-O1', '-pthread', '-I' + str(include)]
+    flags = [args.cxx, '-O1', '-pthread', '-I' + str(include)]
     (work / 'emit.cpp').write_text(generator)
     (work / 'run.cpp').write_text(runner)
-    run(*flags, 'emit.cpp', '-o', 'emit')
+    run(*flags, '-std=c++17', 'emit.cpp', '-o', 'emit')
     for count in (1, 4, 8):
         header = work / 'model.h'
         for part in work.glob('model.part.*.cpp'):
@@ -205,6 +205,6 @@ with tempfile.TemporaryDirectory() as tmp:
             start = 'void Model::__cpphdl_chunk_0() {'
             assert start in part.read_text()
             part.write_text(part.read_text().replace(start, start + ' ++settle_calls;'))
-        run(*flags, '-DWORKERS=' + str(count), 'run.cpp', *work.glob('model.part.*.cpp'), '-o', 'run')
+        run(*flags, '-std=c++23', '-DWORKERS=' + str(count), 'run.cpp', *work.glob('model.part.*.cpp'), '-o', 'run')
         run('./run')
         print(f'{count} workers, 4096 keys, RAM updates, clocks and failed commits PASS', flush=True)
