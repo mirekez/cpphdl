@@ -148,7 +148,7 @@ SECTIONS {
 }
 EOF
     local -a flags=("-march=$isa" -mabi=ilp32 -mno-relax -msmall-data-limit=0)
-    "${cross}g++" "${flags[@]}" -O2 -ffreestanding -fno-pie -fno-exceptions -fno-rtti \
+    "${cross}g++" "${flags[@]}" "${rv32_workload_flags[@]}" -O2 -ffreestanding -fno-pie -fno-exceptions -fno-rtti \
         -fno-stack-protector -c "$test_dir/cva6/matrix_multiply_large.cpp" -o workload.o || return
     "${cross}gcc" "${flags[@]}" -DMAILBOX="$mailbox" -c start.S -o start.o || return
     "${cross}gcc" "${flags[@]}" -O2 -ffreestanding -fno-pie -nostdlib -static -no-pie \

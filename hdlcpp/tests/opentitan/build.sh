@@ -7,7 +7,7 @@ project=opentitan
 report_fixture=opentitan-ibex
 url=https://github.com/lowRISC/opentitan.git
 revision=943f2b8a4fff787980709b5bb7d19163372c45e5
-description='OpenTitan Earl Grey production branch, vendored Ibex CPU with five bare-metal 32x32 matrix multiplies.'
+description='OpenTitan Earl Grey production branch, vendored Ibex CPU with 50 bare-metal 32x32 integer matrix multiplies.'
 
 prepare_fixture() {
     local ibex=$source/hw/vendor/lowrisc_ibex/rtl
@@ -89,7 +89,7 @@ int main(int argc, char** argv) {
     uint64_t commits = 0, digest = 14695981039346656037ull;
     auto hash = [&](uint32_t word) { digest = (digest ^ word) * 1099511628211ull; };
     const auto started = std::chrono::steady_clock::now();
-    for (unsigned cycles = 1; cycles <= 10000000; ++cycles) {
+    for (unsigned cycles = 1; cycles <= 100000000; ++cycles) {
         const bool fetch = PORT(instr_req), access = PORT(data_req), write = PORT(data_write);
         const uint32_t insn = fetch ? load(PORT(instr_addr)) : 0;
         const uint32_t address = PORT(data_addr), data = PORT(data_out);
@@ -118,8 +118,8 @@ int main(int argc, char** argv) {
         if (mailbox && mask == 15) {
             const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count();
             fputs(console.c_str(), stdout);
-            if (data != 256 || console != "CVA6_MMUL size=32 repeats=5 macs=163840 checksum=0xe33a45c5\nPASSED\n") return 1;
-            printf("BENCH_RESULT cycles=%u commits=%llu trace=%016llx checksum=0xe33a45c5\n",
+            if (data != 256 || console != "CVA6_MMUL size=32 repeats=50 macs=1638400 checksum=0xd237bdc5\nPASSED\n") return 1;
+            printf("BENCH_RESULT cycles=%u commits=%llu trace=%016llx checksum=0xd237bdc5\n",
                    cycles, (unsigned long long)commits, (unsigned long long)digest);
             printf("BENCH_SECONDS %.9f\nBENCH_PASS\n", seconds);
             return 0;
@@ -129,6 +129,7 @@ int main(int argc, char** argv) {
     return 1;
 }
 EOF
+    local -a rv32_workload_flags=(-DMATRIX_REPEATS=50)
     stage workload rv32_program 0x80 0x40000000
     run_args=("$run/workload.bin")
 }
