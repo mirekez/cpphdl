@@ -1309,6 +1309,9 @@ void putField(QualType fieldType, std::string fieldName, const Expr* initializer
         hlp.followSpecialization(CRD, clockedName, nullptr, true);
         clockedName = cpphdl::hls::clockedName(CRD, clockedName);
         expr = cpphdl::Expr{clockedName, cpphdl::Expr::EXPR_TYPE};
+        // A clocked worker is a module instance. Its type has no packed
+        // width, so formatting the name must not request a struct layout.
+        expr.declSize = size_t(-1);
     } else {
         expr = hlp.digQT(QT);
     }

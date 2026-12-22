@@ -19,9 +19,11 @@ template<unsigned Bits, unsigned Capacity>
 class ThreadFifo : public cpphdl::Module {
     static_assert(Capacity >= 2 && !(Capacity & (Capacity - 1)));
     using Packet = cpphdl::u<Bits>;
+    using Index = cpphdl::u<cpphdl::clog2(Capacity)>;
+    using Count = cpphdl::u<cpphdl::clog2(Capacity + 1)>;
     cpphdl::reg<cpphdl::array<Capacity, Packet>> slots;
-    cpphdl::reg<cpphdl::u<cpphdl::clog2(Capacity)>> reader, writer;
-    cpphdl::reg<cpphdl::u<cpphdl::clog2(Capacity + 1)>> occupied;
+    cpphdl::reg<Index> reader, writer;
+    cpphdl::reg<Count> occupied;
 
 public:
     _PORT(bool) write_valid_in;
@@ -32,8 +34,8 @@ public:
     _PORT(Packet) read_data_out;
 
     void _assign() {
-        write_ready_out = _ASSIGN(occupied != Capacity);
-        read_valid_out = _ASSIGN(occupied != 0);
+        write_ready_out = _ASSIGN(unsigned(occupied) != unsigned(Capacity));
+        read_valid_out = _ASSIGN(unsigned(occupied) != 0u);
         read_data_out = _ASSIGN(Packet(slots[unsigned(reader)]));
     }
 
@@ -46,10 +48,10 @@ public:
             pop = read_valid_out() && read_ready_in();
             if (push) {
                 slots._next[unsigned(writer)] = write_data_in();
-                writer._next = unsigned(writer) + 1;
+                writer._next = Index(unsigned(writer) + 1);
             }
-            if (pop) reader._next = unsigned(reader) + 1;
-            if (push != pop) occupied._next = push ? unsigned(occupied) + 1 : unsigned(occupied) - 1;
+            if (pop) reader._next = Index(unsigned(reader) + 1);
+            if (push != pop) occupied._next = Count(push ? unsigned(occupied) + 1 : unsigned(occupied) - 1);
         }
     }
 
