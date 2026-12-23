@@ -4,6 +4,7 @@ script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 source "$script_dir/../benchmark-sv.sh"
 
 project=opentitan
+block_simulation=1
 report_fixture=opentitan-ibex
 url=https://github.com/lowRISC/opentitan.git
 revision=943f2b8a4fff787980709b5bb7d19163372c45e5
@@ -67,35 +68,28 @@ EOF
 #include <stdexcept>
 #include <string>
 #include "simulator.h"
+#include "benchmark-blocks.h"
 
 int main(int argc, char** argv) {
     if (argc != 2) return 2;
-    std::array<uint8_t, 0x20000> ram{};
+    BenchCpu host;
+    auto& ram = host.ram.data;
     std::ifstream image(argv[1], std::ios::binary);
     image.read(reinterpret_cast<char*>(ram.data() + 0x80), ram.size() - 0x80);
     if (!image.eof() || image.bad() || image.gcount() == 0) return 2;
-    auto load = [&](uint32_t address) -> uint32_t {
-        if (address > ram.size() - 4 || address % 4) throw std::runtime_error("invalid RAM address");
-        return uint32_t(ram[address]) | uint32_t(ram[address+1]) << 8 |
-               uint32_t(ram[address+2]) << 16 | uint32_t(ram[address+3]) << 24;
-    };
     Dut dut;
     PORT(rst_n) = PORT(instr_valid) = PORT(instr_data) = PORT(data_valid) = PORT(data_in) = 0;
     settle(dut);
     for (unsigned i = 0; i < 8; ++i) tick(dut);
     PORT(rst_n) = 1;
     settle(dut);
-    std::string console;
-    uint64_t commits = 0, digest = 14695981039346656037ull;
-    auto hash = [&](uint32_t word) { digest = (digest ^ word) * 1099511628211ull; };
-    const auto started = std::chrono::steady_clock::now();
-    for (unsigned cycles = 1; cycles <= 100000000; ++cycles) {
+    auto cycle = [](Dut& dut, BenchCpu& host, unsigned cycles) {
         const bool fetch = PORT(instr_req), access = PORT(data_req), write = PORT(data_write);
-        const uint32_t insn = fetch ? load(PORT(instr_addr)) : 0;
+        const uint32_t insn = fetch ? host.load(PORT(instr_addr)) : 0;
         const uint32_t address = PORT(data_addr), data = PORT(data_out);
         const unsigned mask = PORT(data_mask);
         const bool mailbox = access && write && address == 0x40000000;
-        const uint32_t response = access && !write ? load(address) : 0;
+        const uint32_t response = access && !write ? host.load(address) : 0;
         tick(dut);
         // Present the next bus response before settling. RVFI reports the
         // registered retirement from the edge just committed.
@@ -105,28 +99,31 @@ int main(int argc, char** argv) {
         PORT(data_in) = response;
         settle(dut);
         if (PORT(retire)) {
-            ++commits;
-            hash(PORT(pc)); hash(PORT(instruction)); hash(PORT(wb_reg)); hash(PORT(wb_data));
+            ++host.commits;
+            host.hash(PORT(pc)); host.hash(PORT(instruction)); host.hash(PORT(wb_reg)); host.hash(PORT(wb_data));
         }
-        if (access && write && !mailbox) {
-            if (address > ram.size() - 4) return 1;
-            for (unsigned lane = 0; lane < 4; ++lane) {
-                if ((mask >> lane) & 1) ram[address+lane] = data >> (8*lane);
-            }
-        }
-        if (mailbox && mask == 1) console.push_back(char(data));
+        if (access && write && !mailbox) host.store(address, mask, data);
+        if (mailbox && mask == 1) host.console.push_back(char(data));
         if (mailbox && mask == 15) {
-            const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count();
-            fputs(console.c_str(), stdout);
-            if (data != 256 || console != "CVA6_MMUL size=32 repeats=50 macs=1638400 checksum=0xd237bdc5\nPASSED\n") return 1;
-            printf("BENCH_RESULT cycles=%u commits=%llu trace=%016llx checksum=0xd237bdc5\n",
-                   cycles, (unsigned long long)commits, (unsigned long long)digest);
-            printf("BENCH_SECONDS %.9f\nBENCH_PASS\n", seconds);
-            return 0;
+            host.passed = data == 256;
+            return true;
         }
-    }
-    fprintf(stderr, "timeout after %llu retirements\n", (unsigned long long)commits);
-    return 1;
+        return false;
+    };
+    auto marker = [](Dut& dut) -> std::optional<uint32_t> {
+        if (PORT(retire)) return PORT(pc);
+        return {};
+    };
+    const auto started = std::chrono::steady_clock::now();
+    const unsigned cycles = runCycles(dut, host, 100000000, cycle, marker);
+    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count();
+    if (!cycles) { fprintf(stderr, "simulation timed out\n"); return 1; }
+    fputs(host.console.c_str(), stdout);
+    if (!host.passed || host.console != "CVA6_MMUL size=32 repeats=50 macs=1638400 checksum=0xd237bdc5\nPASSED\n") return 1;
+    printf("BENCH_RESULT cycles=%u commits=%llu trace=%016llx checksum=0xd237bdc5\n",
+           cycles, (unsigned long long)host.commits, (unsigned long long)host.digest);
+    printf("BENCH_SECONDS %.9f\nBENCH_PASS\n", seconds);
+    return 0;
 }
 EOF
     local -a rv32_workload_flags=(-DMATRIX_REPEATS=50)

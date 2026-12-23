@@ -4,6 +4,7 @@ script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 source "$script_dir/../benchmark-sv.sh"
 
 project=vortex
+block_simulation=1
 url=https://github.com/vortexgpgpu/vortex.git
 revision=d425a56ef6299971cce5de629d6fe626b98cafa9
 description='Vortex 2.3 RV32 GPU, four SIMT lanes running five 32x32 integer matrix multiplies.'
@@ -106,12 +107,47 @@ EOF
 #include <fstream>
 #include "simulator.h"
 #include "workload.h"
+#include "benchmark-blocks.h"
+
+using Line = std::array<uint32_t, 4>;
+struct Response {
+    uint32_t tag;
+    Line data;
+#ifdef BENCH_BLOCK_THREADS
+    bool operator==(const Response&) const = default;
+#endif
+};
+
+struct Gpu {
+    BenchRam<Line, 0x20000 / 16> ram;
+    bool ran = false;
+    std::deque<Response> responses;
+    uint64_t reads = 0, writes = 0;
+#ifdef BENCH_BLOCK_THREADS
+    std::deque<Response> initial;
+    bool started = false;
+    void start(const Gpu& source) {
+        ram.start(source.ram);
+        initial = responses = source.responses;
+        started = ran = source.ran;
+    }
+    bool valid(const Gpu& source) const {
+        return started == source.ran && initial == source.responses && ram.valid(source.ram);
+    }
+    void publish(Gpu& target) const {
+        ram.publish(target.ram);
+        target.ran = ran;
+        target.responses = responses;
+        target.reads += reads;
+        target.writes += writes;
+    }
+#endif
+};
 
 int main(int argc, char** argv) {
     if (argc != 2) return 2;
-    using Line = std::array<uint32_t, 4>;
-    struct Response { uint32_t tag; Line data; };
-    std::array<Line, 0x20000 / 16> ram{};
+    Gpu host;
+    auto& ram = host.ram.data;
     std::ifstream program(argv[1], std::ios::binary);
     program.read(reinterpret_cast<char*>(ram.data()), MATRIX_A);
     if (!program.eof() || program.bad() || program.gcount() == 0) return 2;
@@ -143,11 +179,8 @@ int main(int argc, char** argv) {
     PORT(run_reset) = 0;
     settle(dut);
 
-    bool ran = false;
-    std::deque<Response> responses;
-    uint64_t reads = 0, writes = 0;
-    const auto start = std::chrono::steady_clock::now();
-    for (unsigned cycles = 1; cycles <= 15000000; ++cycles) {
+    auto cycle = [](Dut& dut, Gpu& host, unsigned) {
+        auto& responses = host.responses;
         PORT(rsp_valid) = !responses.empty();
         if (!responses.empty()) {
             PORT(rsp_tag) = responses.front().tag;
@@ -157,13 +190,11 @@ int main(int argc, char** argv) {
         if (!responses.empty() && PORT(rsp_ready)) responses.pop_front();
         if (PORT(req_valid)) {
             const uint32_t address = uint32_t(PORT(req_address)) * 16;
-            if (address < RAM_BASE || address >= RAM_BASE + sizeof(ram)) {
-                fprintf(stderr, "unexpected device memory address %08x\n", address);
-                return 1;
-            }
-            auto& line = ram[(address - RAM_BASE) / 16];
+            if (address < RAM_BASE || address >= RAM_BASE + sizeof(host.ram.data))
+                throw std::runtime_error("unexpected device memory address");
+            auto& line = host.ram[(address - RAM_BASE) / 16];
             if (PORT(req_write)) {
-                ++writes;
+                ++host.writes;
                 for (unsigned byte = 0; byte < 16; ++byte) {
                     if (!(PORT(req_mask) & (1u << byte))) continue;
                     const unsigned lane = byte / 4, shift = (byte % 4)*8;
@@ -171,37 +202,45 @@ int main(int argc, char** argv) {
                     line[lane] = (line[lane] & ~mask) | (dut.req_data[lane] & mask);
                 }
             } else {
-                ++reads;
+                ++host.reads;
                 responses.push_back({uint32_t(PORT(req_tag)), line});
             }
         }
         tick(dut);
-        if (PORT(busy)) ran = true;
-        else if (ran && responses.empty()) {
-            const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();
-            uint32_t checksum = 2166136261u;
-            constexpr unsigned triangular = MATRIX_SIZE * (MATRIX_SIZE + 1) / 2;
-            constexpr unsigned quadratic = MATRIX_SIZE * (MATRIX_SIZE - 1) * (MATRIX_SIZE + 1) / 3;
-            for (unsigned repeat = 0; repeat < MATRIX_REPEATS; ++repeat) {
-                for (unsigned row = 0; row < MATRIX_SIZE; ++row) {
-                    for (unsigned col = 0; col < MATRIX_SIZE; ++col) {
-                        const unsigned offset = (row * MATRIX_SIZE + col) * sizeof(uint32_t);
-                        const uint32_t actual = word(MATRIX_C + repeat * MATRIX_BYTES + offset);
-                        const uint32_t expected = (col + 2) * ((row + repeat) * triangular + quadratic);
-                        if (actual != expected) {
-                            fprintf(stderr, "C[%u][%u,%u] = %u, expected %u\n", repeat, row, col, actual, expected);
-                            return 1;
-                        }
-                        checksum = (checksum ^ actual) * 16777619u;
+        if (PORT(busy)) host.ran = true;
+        return !PORT(busy) && host.ran && responses.empty();
+    };
+    auto marker = [](Dut& dut) -> std::optional<uint32_t> {
+        if (PORT(req_valid)) return PORT(req_address);
+        return {};
+    };
+    const auto start = std::chrono::steady_clock::now();
+    const unsigned cycles = runCycles(dut, host, 15000000, cycle, marker);
+    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();
+    const auto reads = host.reads, writes = host.writes;
+    if (cycles) {
+        uint32_t checksum = 2166136261u;
+        constexpr unsigned triangular = MATRIX_SIZE * (MATRIX_SIZE + 1) / 2;
+        constexpr unsigned quadratic = MATRIX_SIZE * (MATRIX_SIZE - 1) * (MATRIX_SIZE + 1) / 3;
+        for (unsigned repeat = 0; repeat < MATRIX_REPEATS; ++repeat) {
+            for (unsigned row = 0; row < MATRIX_SIZE; ++row) {
+                for (unsigned col = 0; col < MATRIX_SIZE; ++col) {
+                    const unsigned offset = (row * MATRIX_SIZE + col) * sizeof(uint32_t);
+                    const uint32_t actual = word(MATRIX_C + repeat * MATRIX_BYTES + offset);
+                    const uint32_t expected = (col + 2) * ((row + repeat) * triangular + quadratic);
+                    if (actual != expected) {
+                        fprintf(stderr, "C[%u][%u,%u] = %u, expected %u\n", repeat, row, col, actual, expected);
+                        return 1;
                     }
+                    checksum = (checksum ^ actual) * 16777619u;
                 }
             }
-            constexpr unsigned macs = MATRIX_REPEATS * MATRIX_SIZE * MATRIX_SIZE * MATRIX_SIZE;
-            printf("BENCH_RESULT cycles=%u reads=%llu writes=%llu repeats=%u macs=%u checksum=0x%08x\n",
-                   cycles, (unsigned long long)reads, (unsigned long long)writes, unsigned(MATRIX_REPEATS), macs, checksum);
-            printf("BENCH_SECONDS %.9f\nBENCH_PASS\n", seconds);
-            return 0;
         }
+        constexpr unsigned macs = MATRIX_REPEATS * MATRIX_SIZE * MATRIX_SIZE * MATRIX_SIZE;
+        printf("BENCH_RESULT cycles=%u reads=%llu writes=%llu repeats=%u macs=%u checksum=0x%08x\n",
+               cycles, (unsigned long long)reads, (unsigned long long)writes, unsigned(MATRIX_REPEATS), macs, checksum);
+        printf("BENCH_SECONDS %.9f\nBENCH_PASS\n", seconds);
+        return 0;
     }
     fprintf(stderr, "GPU timed out (busy=%d, reads=%llu, writes=%llu)\n",
             int(PORT(busy)), (unsigned long long)reads, (unsigned long long)writes);

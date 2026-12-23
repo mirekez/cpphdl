@@ -17,6 +17,7 @@ int main(int argc, char** argv) {
         }
         bool memoizeDeltas = true;
         bool ownedMemories = false;
+        bool checkpoints = false;
         constexpr std::string_view coldScopeOption = "--cold-scope=";
         std::vector<std::string> coldScopes;
         for (int index = positional; index < argc; ++index) {
@@ -24,6 +25,7 @@ int main(int argc, char** argv) {
             if (option == "--memoize-deltas") memoizeDeltas = true;
             else if (option == "--no-memoize-deltas") memoizeDeltas = false;
             else if (option == "--owned-memories") ownedMemories = true;
+            else if (option == "--checkpoints") checkpoints = true;
             else if (option.starts_with(coldScopeOption) && option.size() > coldScopeOption.size())
                 coldScopes.emplace_back(option.substr(coldScopeOption.size()));
             else throw std::runtime_error("unknown option: " + std::string(option));
@@ -38,6 +40,7 @@ int main(int argc, char** argv) {
         cpphdl::graph::Graph graph;
         graph.load(text.str().c_str());
         if (ownedMemories) graph.attributes.push_back({"", "native.owned_memories", "1"});
+        if (checkpoints) graph.attributes.push_back({"", "native.checkpoints", "1"});
         for (const auto& scope : coldScopes) graph.attributes.push_back({scope, "native.cold_scope", "1"});
         graph.emitNative(argv[2], std::stoul(argv[3]), std::stoul(argv[4]), memoizeDeltas, splitChunks);
         std::ofstream metadata(argv[5]);

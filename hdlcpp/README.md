@@ -42,3 +42,60 @@ cannot replace it. Paths that reach the end use the function's implicit return
 variable, which must be defined. Static-storage, output/ref argument and
 observable-side-effect restrictions still apply. `hdlcpp_native_returns` checks
 these cases against an independent C++ reference without Verilator.
+
+## Selecting a native simulation scheduler
+
+The HDLCPP benchmarks support serial execution and two parallel strategies
+for a single simulation. These settings control the native simulator, not
+SystemVerilog conversion or Verilator scheduling.
+
+| Execution | How it works | Benchmark default |
+| --- | --- | --- |
+| Serial | One thread evaluates the graph cycle by cycle. | All designs at one thread |
+| Spatial | Workers evaluate independent parts of the graph within a cycle. | CVA6, OpenC910, VeeR EH2 and OpenTitan Earl Grey at multiple threads |
+| Temporal | Workers simulate predicted future cycle blocks. Only blocks whose starting state and host dependencies match are committed, in order. | OpenTitan Ibex, SERV and Vortex at multiple threads |
+
+Spatial scheduling favors large independent logic cones. Temporal scheduling
+favors repetitive workloads and requires a checkpoint-aware testbench.
+There is no automatic switch between these two strategies.
+
+### Compare schedulers
+
+From the repository root, run the same Ibex workload against Verilator:
+
+```sh
+# One-thread baseline
+BENCH_THREADS=1 bash hdlcpp/tests/opentitan/.compare.sh
+
+# Four threads, temporal
+BENCH_THREADS=4 BENCH_TEMPORAL=1 bash hdlcpp/tests/opentitan/.compare.sh
+
+# Four threads, spatial with adaptive dispatch
+BENCH_THREADS=4 BENCH_TEMPORAL=0 CPPHDL_NATIVE_DISPATCH=auto bash hdlcpp/tests/opentitan/.compare.sh
+```
+
+Replace `opentitan` with `serv` or `vortex` to compare those designs. Use
+`bash hdlcpp/tests/compare-benchmarks.sh` for all six matrix benchmarks.
+`BENCH_THREADS` selects `1`, `4` or `8`; omit it to run all three counts.
+Each comparison rebuilds the simulators. For temporal runs, the `Temporal:`
+log line reports accepted speculative blocks and cycles completed by extra
+workers. The thread count is a budget, not a measure of utilization.
+
+### Build and runtime controls
+
+- **Build and run:** `BENCH_TEMPORAL=1` (default) enables temporal scheduling
+  only in the three supported multi-thread runners. Set `BENCH_TEMPORAL=0`
+  to use spatial scheduling instead. When using separate `.build_*.sh` and
+  `.run_*.sh` scripts, set the same value for both: they select different
+  build directories.
+- **Runtime only:** On a spatial build with adaptive dispatch,
+  `CPPHDL_NATIVE_DISPATCH=auto` (default) chooses serial or parallel execution
+  based on recent graph activity. Use `serial` to run the compiled lanes on
+  the caller or `parallel` to force worker dispatch. Neither changes the
+  compiled graph nor disables temporal workers. Use `BENCH_THREADS=1` for
+  the actual single-thread baseline.
+
+Spatial scheduling normally assigns fixed lanes to workers. At graph
+generation, requesting more tasks than workers with `native.tasks=N` enables
+dynamic task distribution. See [native graph scheduling](../doc/native-graph-backend.md#experimental-local-evaluation-tasks)
+and [adding temporal scheduling to another testbench](tests/temporal.md#using-another-design).

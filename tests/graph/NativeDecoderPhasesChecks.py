@@ -89,12 +89,14 @@ int main(int argc, char** argv) {
     lookup("port_b",selector);
     // This wider address can go out of range and must keep its bounds check.
     lookup("bounded",slice(key,0,4));
+    if (std::stoul(argv[2]) == 1) g.attributes.push_back({"","native.checkpoints","1"});
     g.emitNative(argv[1],64,std::stoul(argv[2]),true,4);
 }
 '''
 
 runner = r'''
 #include "model.h"
+#include <cpphdl_graph_temporal.h>
 #include <cassert>
 int main() {
     cpphdl_native::Model m;
@@ -128,6 +130,14 @@ int main() {
         };
         check();
 #if WORKERS == 1
+        // Restore dirty registers, event history, RAM and ports into a
+        // previously evaluated model, not just a freshly constructed one.
+        auto checkpoint = cpphdl::graph_runtime::temporal::save(m);
+        m.clk[0] = 1;
+        m.step();
+        cpphdl::graph_runtime::temporal::restore(m, checkpoint);
+        check();
+        assert(cpphdl::graph_runtime::temporal::save(m) == checkpoint);
         // Neither a repeated observation nor a write to an unread row
         // should re-run the output cone.
         const auto calls = m.settle_calls;

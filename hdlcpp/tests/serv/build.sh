@@ -4,6 +4,7 @@ script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 source "$script_dir/../benchmark-sv.sh"
 
 project=serv
+block_simulation=1
 url=https://github.com/olofk/serv.git
 revision=f200eb2ed7b69ac1c6b8eddd47654522aeee5ce8
 description='SERV RV32I, using the upstream Wishbone core to run five 32x32 matrix multiplies.'
@@ -94,26 +95,16 @@ EOF
 #include <stdexcept>
 #include <string>
 #include "simulator.h"
+#include "benchmark-blocks.h"
 
 int main(int argc, char** argv) {
     if (argc != 2) return 2;
     constexpr uint32_t mailbox = 0x10000000;
-    std::array<uint8_t, 0x20000> ram{};
+    BenchCpu host;
+    auto& ram = host.ram.data;
     std::ifstream image(argv[1], std::ios::binary);
     image.read(reinterpret_cast<char*>(ram.data()), ram.size());
     if (!image.eof() || image.bad() || image.gcount() == 0) return 2;
-    auto check_address = [&](uint32_t address) {
-        if (address % 4 || address > ram.size() - 4)
-            throw std::runtime_error("invalid Wishbone RAM address " + std::to_string(address));
-    };
-    auto load = [&](uint32_t address) {
-        check_address(address);
-        uint32_t value = 0;
-        for (unsigned lane = 0; lane < 4; ++lane)
-            value |= uint32_t(ram[address + lane]) << (8 * lane);
-        return value;
-    };
-
     Dut dut;
     PORT(reset) = 1;
     PORT(instr_ack) = 0;
@@ -125,12 +116,7 @@ int main(int argc, char** argv) {
     PORT(reset) = 0;
     settle(dut);
 
-    std::string console;
-    uint64_t fetches = 0, reads = 0, writes = 0;
-    uint64_t digest = UINT64_C(14695981039346656037);
-    auto hash = [&](uint32_t word) { digest = (digest ^ word) * UINT64_C(1099511628211); };
-    const auto started = std::chrono::steady_clock::now();
-    for (unsigned cycles = 1; cycles <= 1500000000; ++cycles) {
+    auto cycle = [](Dut& dut, BenchCpu& host, unsigned cycles) {
         const bool fetch = PORT(instr_req);
         const bool access = PORT(data_req);
         const bool write = access && PORT(write_enable);
@@ -138,8 +124,8 @@ int main(int argc, char** argv) {
         const uint32_t data_address = PORT(data_addr);
         const uint32_t write_value = PORT(write_data);
         const unsigned select = PORT(byte_select);
-        const uint32_t instr = fetch ? load(instr_address) : 0;
-        const uint32_t data = access && !write ? load(data_address) : 0;
+        const uint32_t instr = fetch ? host.load(instr_address) : 0;
+        const uint32_t data = access && !write ? host.load(data_address) : 0;
 
         PORT(instr_ack) = fetch;
         PORT(instr_data) = instr;
@@ -149,44 +135,48 @@ int main(int argc, char** argv) {
         tick(dut);
 
         if (fetch) {
-            ++fetches;
-            hash(cycles); hash(0); hash(instr_address); hash(instr);
+            ++host.fetches;
+            host.hash(cycles); host.hash(0); host.hash(instr_address); host.hash(instr);
         }
-        if (!access) continue;
+        if (!access) return false;
         if (!write) {
-            ++reads;
-            hash(cycles); hash(1); hash(data_address); hash(select); hash(data);
-            continue;
+            ++host.reads;
+            host.hash(cycles); host.hash(1); host.hash(data_address); host.hash(select); host.hash(data);
+            return false;
         }
-        ++writes;
-        hash(cycles); hash(2); hash(data_address); hash(select);
+        ++host.writes;
+        host.hash(cycles); host.hash(2); host.hash(data_address); host.hash(select);
         for (unsigned lane = 0; lane < 4; ++lane) {
-            if (select & (1u << lane)) hash(uint8_t(write_value >> (8 * lane)));
+            if (select & (1u << lane)) host.hash(uint8_t(write_value >> (8 * lane)));
         }
         if (data_address == mailbox) {
             if (select == 1) {
-                console.push_back(char(write_value));
-                continue;
+                host.console.push_back(char(write_value));
+                return false;
             }
-            const double seconds = std::chrono::duration<double>(
-                std::chrono::steady_clock::now() - started).count();
-            fputs(console.c_str(), stdout);
-            if (select != 15 || write_value != 256 || console !=
-                "CVA6_MMUL size=32 repeats=5 macs=163840 checksum=0xe33a45c5\nPASSED\n")
-                return 1;
-            printf("BENCH_RESULT cycles=%u fetches=%" PRIu64 " reads=%" PRIu64 " writes=%" PRIu64
-                   " wishbone_trace=%016" PRIx64 " checksum=0xe33a45c5\n",
-                   cycles, fetches, reads, writes, digest);
-            printf("BENCH_SECONDS %.9f\nBENCH_PASS\n", seconds);
-            return 0;
+            host.passed = select == 15 && write_value == 256;
+            return true;
         }
-        check_address(data_address);
-        for (unsigned lane = 0; lane < 4; ++lane) {
-            if (select & (1u << lane)) ram[data_address + lane] = uint8_t(write_value >> (8 * lane));
-        }
-    }
-    fprintf(stderr, "SERV workload timed out after %" PRIu64 " instruction fetches\n", fetches);
-    return 1;
+        host.store(data_address, select, write_value);
+        return false;
+    };
+    auto marker = [](Dut& dut) -> std::optional<uint32_t> {
+        if (PORT(instr_req)) return PORT(instr_addr);
+        return {};
+    };
+    const auto started = std::chrono::steady_clock::now();
+    const unsigned cycles = runCycles(dut, host, 1500000000, cycle, marker);
+    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count();
+    if (!cycles) { fprintf(stderr, "simulation timed out\n"); return 1; }
+    fputs(host.console.c_str(), stdout);
+    if (!host.passed || host.console !=
+        "CVA6_MMUL size=32 repeats=5 macs=163840 checksum=0xe33a45c5\nPASSED\n")
+        return 1;
+    printf("BENCH_RESULT cycles=%u fetches=%" PRIu64 " reads=%" PRIu64 " writes=%" PRIu64
+           " wishbone_trace=%016" PRIx64 " checksum=0xe33a45c5\n",
+           cycles, host.fetches, host.reads, host.writes, host.digest);
+    printf("BENCH_SECONDS %.9f\nBENCH_PASS\n", seconds);
+    return 0;
 }
 EOF
 }

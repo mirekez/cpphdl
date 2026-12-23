@@ -1744,6 +1744,36 @@ inline void Graph::emit(const std::string& path, unsigned chunkSize, unsigned th
                     output << "uint" << storageWidth << "_t " << field << " = "
                            << number(nodes[index].left).value_or(0) << "ull;\n";
                 }
+        // Only architectural state belongs in a checkpoint. Start a restored
+        // block with cold combinational caches, including the settle phase.
+        if (option("native.checkpoints")) {
+            if (threads != 1 || !writeTracking || !clocks.empty() || !pipelines.empty() || hostOverlap)
+                throw std::runtime_error("checkpoints require a scalar, write-tracked model with explicit input clocks");
+            output << "template<class Visitor> void __cpphdl_visit_state(Visitor&& visit) {\n";
+            for (const auto& port : ports)
+                output << "for(auto& word:" << port.name << ") visit(word,32);\n";
+            for (size_t i = 0; i < nodes.size(); ++i)
+                if (nodes[i].op == "state" && storedState[i])
+                    output << "visit(" << (bankWords.count(i) ? bankWords.at(i) : "state" + std::to_string(i))
+                           << "," << nodes[i].width << ");\n";
+            for (size_t i = 0; i < memories.size(); ++i) if (memories[i].contents.empty()) {
+                const auto width = memories[i].width;
+                if (width && width < 32 && 32 % width == 0 && memories[i].depth % (32 / width) == 0) {
+                    // Preserve carries across consecutive narrow memory rows.
+                    output << "for(size_t base=0;base<memory" << i << ".size();base+=" << 32/width << ") {\n"
+                           << "uint32_t packed=0;\nfor(unsigned j=0;j<" << 32/width << ";++j) packed |= "
+                           << "uint32_t(memory" << i << "[base+j][0]) << (j*" << width << ");\n"
+                           << "visit(packed,32);\nfor(unsigned j=0;j<" << 32/width << ";++j) memory" << i
+                           << "[base+j][0]=(packed >> (j*" << width << ")) & " << mask(width) << "u;\n}\n";
+                    continue;
+                }
+                output << "for(auto& row:memory" << i << ") {\n";
+                for (size_t bit = 0; bit < memories[i].width; bit += 64)
+                    output << "visit(row[" << bit/64 << "]," << std::min<size_t>(64, memories[i].width-bit) << ");\n";
+                output << "}\n";
+            }
+            output << "}\n";
+        }
         std::map<size_t, std::pair<size_t, uint64_t>> sampledStateGroups;
         if (!inputEvents.empty()) for (size_t index = 0; index < stateGroups.size(); ++index) {
             const auto& group = stateGroups[index];

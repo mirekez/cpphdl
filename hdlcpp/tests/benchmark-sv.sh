@@ -56,6 +56,10 @@ native_worker_count() {
     local workers
     workers=$(sed -n 's/.*__cpphdl_thread_count = \([0-9]*\);.*/\1/p' "$run/model.h")
     workers=${workers:-1}
+    if [[ -f "$run/blocks.h" ]]; then
+        [[ "$workers" == 1 ]] || die "temporal workers require a scalar graph"
+        workers=$(awk '/^#define BENCH_BLOCK_THREADS / {print $3}' "$run/blocks.h")
+    fi
     [[ "$workers" == "$threads" ]] ||
         die "native graph generated $workers workers for $threads requested threads"
     printf '%s\n' "$workers"
@@ -66,10 +70,20 @@ compile_native() {
     stage build-graph-emitter "$cxx" -std=c++23 -O1 "-I$repo/include" \
         "$repo/tools/cpphdl-graph-emit.cpp" -static-libstdc++ -static-libgcc -o lower
     find "$run" -maxdepth 1 -type f -name 'model.part.*' -delete
-    stage emit-graph ./lower "$fixture/model.graph" model.h 512 "$threads" memories.tsv 64
+    local lanes=$threads
+    local -a options=()
+    rm -f blocks.h
+    if [[ ${block_simulation:-0} == 1 && ${BENCH_TEMPORAL:-1} == 1 && $threads -gt 1 ]]; then
+        (( threads <= 256 )) || die 'at most 256 temporal workers supported'
+        lanes=1
+        options+=(--checkpoints)
+        printf '#define BENCH_BLOCK_THREADS %s\n' "$threads" > blocks.h
+    fi
+    stage emit-graph ./lower "$fixture/model.graph" model.h 512 "$lanes" memories.tsv 64 "${options[@]}"
     workers=$(native_worker_count)
     printf 'Native graph workers and C++ compile jobs: %s (requested %s)\n' "$workers" "$threads"
     local -a flags=(-std=c++23 -O2 -g0 -pthread -DFIX_SYNCHRO_STALLING_LOCK "-I$repo/include" -DNATIVE)
+    if [[ -f blocks.h ]]; then flags+=(-include "$run/blocks.h"); fi
     local -a sources=("$run/runner.cpp") objects=()
     for source_file in "$run/"model.part.*.cpp; do
         if [[ -f "$source_file" ]]; then sources+=("$source_file"); fi
@@ -165,6 +179,7 @@ run_benchmark_binary() {
         die "$backend produced no timing"
     [[ $(wc -l < "$run/$backend.result") -eq 1 && $(wc -l < "$run/$backend.seconds") -eq 1 ]] ||
         die "$backend produced more than one result or timing"
+    grep '^Temporal:' "$log" || true
     cat "$run/$backend.result" "$run/$backend.seconds"
     printf 'BENCH_PASS\n'
 }
@@ -288,6 +303,7 @@ build_benchmark_backend() {
     fi
     if [[ -e "$backend.built" ]]; then unlink "$backend.built"; fi
     cp -- "$fixture/runner.cpp" "$fixture/simulator.h" "$fixture/sources.f" .
+    if [[ ${block_simulation:-0} == 1 ]]; then cp -- "$test_dir/benchmark-blocks.h" .; fi
     if [[ -f "$fixture/workload.h" ]]; then cp -- "$fixture/workload.h" .; fi
     started=$EPOCHREALTIME
     if [[ "$backend" == verilator ]]; then
@@ -321,7 +337,7 @@ benchmark_help() {
         '--8threads selects eight threads for build-all or compare. Comparisons always rebuild.' \
         'Use --rebuild to force recompilation in the separate build scripts.' \
         'Tools: VERILATOR, HDLCPP, CPPHDL_CXX, CROSS_COMPILE. Missing HDLCPP is built automatically.' \
-        'Overrides: BENCH_WORK_ROOT, BENCH_THREADS, BENCH_CPUS.' \
+        'Overrides: BENCH_WORK_ROOT, BENCH_THREADS, BENCH_CPUS. BENCH_TEMPORAL=0 selects within-cycle scheduling.' \
         'Set BENCH_THREADS to 1, 4 or 8 to select a single pair. C++ build jobs match the simulator worker count.'
     printf 'Source checkout %s/%s\n' "$script_dir" "$project"
     printf 'Default build and log directory /tmp/hdlcpp-sv-%s/%s\n' "$UID" "$project"
@@ -389,6 +405,10 @@ benchmark_main() {
     fixture_id=$({
         printf '%s\n' "$revision" "${CROSS_COMPILE:-}"
         sha256sum "$test_dir/benchmark-sv.sh" "$test_dir/$project/build.sh" "$test_dir/cva6/matrix_multiply_large.cpp"
+        if [[ ${block_simulation:-0} == 1 ]]; then
+            sha256sum "$test_dir/benchmark-blocks.h"
+            printf 'temporal=%s\n' "${BENCH_TEMPORAL:-1}"
+        fi
     } | sha256sum)
     fixture="$work/fixture-${fixture_id%% *}"
     local -a run_args=("$fixture/workload.bin") affinity=()
