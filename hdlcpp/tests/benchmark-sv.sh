@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Shared by the script-only SystemVerilog benchmarks.
 source "$(dirname -- "${BASH_SOURCE[0]}")/benchmark-threads.sh"
+fixture_inputs=()
 
 die() { printf '%s: %s\n' "$project" "$*" >&2; exit 1; }
 
@@ -48,7 +49,7 @@ compile_verilator() {
     # versions affected by issue #7194.
     "$verilator" --cc --exe --build --verilate-jobs 1 --build-jobs "$threads" --threads "$threads" \
         --top-module benchmark --Mdir "$run/verilator" -Wno-fatal \
-        -CFLAGS '-O2 -std=c++17' -LDFLAGS '-static-libstdc++ -static-libgcc' \
+        -CFLAGS "-O2 -std=c++17 -DBENCH_SIM_THREADS=$threads $verilator_flags" -LDFLAGS '-static-libstdc++ -static-libgcc' \
         -f "$run/sources.f" "$run/runner.cpp"
 }
 
@@ -127,7 +128,9 @@ rv32_program() {
     local origin=$1 mailbox=$2 isa=${3:-rv32imac_zicsr_zifencei}
     local -a runtime=("${@:4}")
     local gcc cross
-    gcc=$(find_tool "${CROSS_COMPILE:+${CROSS_COMPILE}gcc}" riscv64-unknown-elf-gcc \
+    gcc=$(find_tool "${CROSS_COMPILE:+${CROSS_COMPILE}gcc}" \
+        "${RISCV_HOME:+$RISCV_HOME/bin/riscv32-unknown-elf-gcc}" \
+        "${RISCV_HOME:+$RISCV_HOME/bin/riscv64-unknown-elf-gcc}" riscv64-unknown-elf-gcc \
         riscv32-unknown-elf-gcc "$HOME/riscv/bin/riscv64-unknown-elf-gcc")
     cross=${gcc%gcc}
     cat > start.S <<'EOF'
@@ -277,11 +280,16 @@ build_conversion() {
 }
 
 build_benchmark_backend() {
-    local backend=$1 binary tool signature cxx verilator started
+    local backend=$1 binary tool signature cxx verilator started verilator_flags=
     case "$backend" in
         verilator)
             verilator=$(find_tool "${VERILATOR:-}" "$repo/.conda/bin/verilator" verilator)
             tool=$verilator
+            # Busy-waiting for a descheduled peer can stall every simulated edge.
+            if [[ ${avoid_oversubscribed_spins:-0} == 1 ]] && ((threads > $("${affinity[@]}" nproc))); then
+                verilator_flags=-DVL_LOCK_SPINS=0
+                printf 'Verilator: disabling spin waits for %s threads on a smaller CPU set.\n' "$threads"
+            fi
             binary=verilator/Vbenchmark ;;
         native)
             build_conversion
@@ -293,6 +301,7 @@ build_benchmark_backend() {
     mkdir -p "$run"
     cd "$run"
     signature=$(stat -Lc '%n %s %y' "$tool")
+    signature+="$verilator_flags"
     if [[ "$backend" == native ]]; then
         signature+=$(stat -Lc '%n %s %y' "$fixture/model.graph")
         signature+=$(sha256sum "$repo/tools/cpphdl-graph-emit.cpp" "$repo/include/"cpphdl_graph*.h)
@@ -330,16 +339,16 @@ run_benchmark_backend() {
 benchmark_help() {
     printf '%s\n' "$description" \
         "Use .build_$project.sh to prepare the workload and .build_all.sh to compile the simulators." \
-        'Both .build_all.sh and .compare.sh use 1, 4 and 8 threads in order by default.' \
+        "Both .build_all.sh and .compare.sh use ${benchmark_counts[*]} threads in order by default." \
         'Build and run wrappers select one backend and thread count.' \
         'build.sh prepare | build <backend> | run <backend> | build-all | compare' \
-        'Backends: hdlcpp, verilator and cpphdl-native-graph (add -4threads, -8threads or -16threads to the simulators).' \
+        'Backends: hdlcpp, verilator and cpphdl-native-graph (add -Nthreads to select multiple threads).' \
         '--8threads selects eight threads for build-all or compare. Comparisons always rebuild.' \
-        '--16_threads also compares at 16 threads.' \
+        '--16_threads adds 16 threads to build-all or compare.' \
         'Use --rebuild to force recompilation in the separate build scripts.' \
         'Tools: VERILATOR, HDLCPP, CPPHDL_CXX, CROSS_COMPILE. Missing HDLCPP is built automatically.' \
         'Overrides: BENCH_WORK_ROOT, BENCH_THREADS, BENCH_CPUS. BENCH_TEMPORAL=0 selects within-cycle scheduling.' \
-        'Set BENCH_THREADS to 1, 4 or 8 to select a single pair. C++ build jobs match the simulator worker count.'
+        "Set BENCH_THREADS to one of ${benchmark_counts[*]} to select a single pair. C++ build jobs match the simulator worker count."
     printf 'Source checkout %s/%s\n' "$script_dir" "$project"
     printf 'Default build and log directory /tmp/hdlcpp-sv-%s/%s\n' "$UID" "$project"
 }
@@ -355,6 +364,7 @@ benchmark_main() {
             backend=${1:-}
             case "$backend" in
                 hdlcpp|verilator|cpphdl-native-graph) thread_counts=(1) ;;
+                verilator-2threads|cpphdl-native-graph-2threads) thread_counts=(2) ;;
                 verilator-4threads|cpphdl-native-graph-4threads) thread_counts=(4) ;;
                 verilator-8threads|cpphdl-native-graph-8threads) thread_counts=(8) ;;
                 verilator-16threads|cpphdl-native-graph-16threads) thread_counts=(16) ;;
@@ -376,7 +386,7 @@ benchmark_main() {
     for argument; do
         case "$argument" in
             --16_threads)
-                [[ "$action" == compare ]] || die '--16_threads requires compare'
+                [[ "$action" == compare || "$action" == build-all ]] || die '--16_threads requires compare or build-all'
                 include_sixteen=1 ;;
             --8threads)
                 [[ "$action" == build-all || "$action" == compare ]] || die '--8threads requires build-all or compare'
@@ -408,8 +418,10 @@ benchmark_main() {
     exec 9>"$work/.lock"
     flock 9
     fixture_id=$({
-        printf '%s\n' "$revision" "${CROSS_COMPILE:-}"
+        printf '%s\n' "$revision" "${CROSS_COMPILE:-}" "${RISCV_HOME:-}"
         sha256sum "$test_dir/benchmark-sv.sh" "$test_dir/$project/build.sh" "$test_dir/cva6/matrix_multiply_large.cpp"
+        if ((${#fixture_inputs[@]})); then sha256sum "${fixture_inputs[@]}"; fi
+        printf 'short=%s\n' "${short_workload:-0}"
         if [[ ${block_simulation:-0} == 1 ]]; then
             sha256sum "$test_dir/benchmark-blocks.h"
             printf 'temporal=%s\n' "${BENCH_TEMPORAL:-1}"

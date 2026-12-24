@@ -4,11 +4,11 @@ set -euo pipefail
 test_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 source "$test_dir/benchmark-threads.sh"
 if [[ " $* " == *' --help '* ]]; then
-    printf '%s\n' 'Compare CVA6, OpenC910, OpenTitan Ibex, VeeR EH2, Vortex and SERV at one, four and eight threads.'
+    printf '%s\n' 'Compare CVA6, OpenC910, OpenTitan Ibex, VeeR EH2, Vortex, SERV and VexRiscv at 1, 4 and 8 threads. VexRiscv also runs at 2.'
     printf '%s\n' 'The report lists simulator compilation and workload run times separately and shared HDLCPP conversion once per design.'
     printf '%s\n' 'Every comparison recompiles the simulators. C++ build jobs match each simulator’s reported thread count.'
     printf '%s\n' 'Use --earlgrey to run the full Earl Grey AES test for the OpenTitan comparison.'
-    printf '%s\n' 'Use --8threads to run all six matrix-multiply comparisons at eight threads.'
+    printf '%s\n' 'Use --8threads to run all matrix-multiply comparisons at eight threads.'
     printf '%s\n' 'Use --16_threads to add the 16-thread pair to the BENCH_THREADS selection.'
     printf '%s\n' 'Set BENCH_THREADS to 1, 4 or 8 to select a single thread count for all fixtures. BENCH_WORK_ROOT selects the report directory.'
     exit 0
@@ -29,7 +29,6 @@ for argument; do
     esac
 done
 if ((eight)); then BENCH_THREADS=8; fi
-benchmark_select_threads "${BENCH_THREADS:-}" "$include_sixteen"
 
 collect_rows() {
     local result=$1
@@ -98,7 +97,9 @@ report_dir=$(mktemp -d "$work/comparison.XXXXXXXX")
 report=$report_dir/comparison.tsv
 printf 'Fixture\tThreads\tCycles\tHDLCPP conversion s\tVerilator compile s\tVerilator run s\tNative graph compile s\tNative graph run s\tSpeedup\tCheck\n' > "$report"
 failed=0
-for fixture in cva6 openc910 opentitan veer-eh2 vortex serv; do
+for fixture in cva6 openc910 opentitan veer-eh2 vortex serv vexriscv; do
+    benchmark_defaults "$fixture"
+    benchmark_select_threads "${BENCH_THREADS:-}" "$include_sixteen"
     log=$report_dir/$fixture.log
     label=$fixture
     args=()

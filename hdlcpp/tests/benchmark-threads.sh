@@ -1,12 +1,20 @@
 #!/usr/bin/env bash
 # Keep simulator builds, comparisons and report rows in the same order.
+benchmark_defaults() {
+    benchmark_counts=(1 4 8)
+    if [[ $1 == vexriscv ]]; then benchmark_counts=(1 2 4 8); fi
+}
+benchmark_defaults ''
 benchmark_select_threads() {
     local selected=${1-${BENCH_THREADS:-}}
-    case "$selected" in
-        '') benchmark_threads=(1 4 8) ;;
-        1|4|8) benchmark_threads=("$selected") ;;
-        *) echo 'BENCH_THREADS must be 1, 4 or 8' >&2; return 2 ;;
-    esac
+    if [[ -z $selected ]]; then
+        benchmark_threads=("${benchmark_counts[@]}")
+    elif [[ $selected =~ ^[0-9]+$ && " ${benchmark_counts[*]} " == *" $selected "* ]]; then
+        benchmark_threads=("$selected")
+    else
+        echo "BENCH_THREADS must be one of: ${benchmark_counts[*]}" >&2
+        return 2
+    fi
     if [[ ${2:-0} == 1 ]]; then
         benchmark_threads+=(16)
     fi

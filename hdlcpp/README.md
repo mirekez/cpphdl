@@ -53,7 +53,7 @@ SystemVerilog conversion or Verilator scheduling.
 | --- | --- | --- |
 | Serial | One thread evaluates the graph cycle by cycle. | All designs at one thread |
 | Spatial | Workers evaluate independent parts of the graph within a cycle. | CVA6, OpenC910 and OpenTitan Earl Grey at multiple threads |
-| Temporal | Workers simulate predicted future cycle blocks. Only blocks whose starting state and host dependencies match are committed, in order. | OpenTitan Ibex, VeeR EH2, SERV and Vortex at multiple threads |
+| Temporal | Workers simulate predicted future cycle blocks. Only blocks whose starting state and host dependencies match are committed, in order. | OpenTitan Ibex, VeeR EH2, SERV, VexRiscv and Vortex at multiple threads |
 
 Spatial scheduling favors large independent logic cones. Temporal scheduling
 favors repetitive workloads and requires a checkpoint-aware testbench.
@@ -74,12 +74,13 @@ BENCH_THREADS=4 BENCH_TEMPORAL=1 bash hdlcpp/tests/opentitan/.compare.sh
 BENCH_THREADS=4 BENCH_TEMPORAL=0 CPPHDL_NATIVE_DISPATCH=auto bash hdlcpp/tests/opentitan/.compare.sh
 ```
 
-Replace `opentitan` with `veer-eh2`, `serv` or `vortex` to compare those designs. Use
-`bash hdlcpp/tests/compare-benchmarks.sh` for all six matrix benchmarks.
-`BENCH_THREADS` selects `1`, `4` or `8`; omit it to run all three counts.
+Replace `opentitan` with `veer-eh2`, `serv`, [`vexriscv`](tests/vexriscv/README.md)
+or `vortex` to compare those designs. Use
+`bash hdlcpp/tests/compare-benchmarks.sh` for all seven matrix benchmarks.
+`BENCH_THREADS` selects `1`, `4` or `8`; omit it for the default sweep.
+VexRiscv also runs at `2` by default and accepts `BENCH_THREADS=2` directly.
 On any `.compare.sh` or `compare-benchmarks.sh`, `--16_threads` adds a
-16-thread build and run for both simulators. With the default selection this
-runs 1, 4, 8 and 16 threads. For example,
+16-thread build and run for both simulators. For example,
 `BENCH_THREADS=4 bash hdlcpp/tests/compare-benchmarks.sh --16_threads`
 compares 4 and 16 threads. The older `--8threads` selects **only** eight.
 
