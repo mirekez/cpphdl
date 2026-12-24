@@ -69,8 +69,12 @@ The build requires Linux, Git, curl, GNU Make and time, CMake, Python 3, Java 17
 Verilator 5, a C++23 host compiler with static C++ runtime archives, host
 binutils, and an RV64 bare-metal GCC with binutils.
 Set `JAVA_HOME` to a JDK 17 installation if your default Java is older.
-Set `CROSS_COMPILE` to a toolchain prefix including the trailing hyphen when
-using a prefix other than `riscv64-unknown-elf-`. The installer fetches the
+The workload builder searches `$RISCV_HOME/bin` before `PATH` for
+`riscv64-unknown-elf-` or RV64-capable `riscv32-unknown-elf-` tools. Set
+`CROSS_COMPILE` to a prefix including the trailing hyphen to override discovery.
+The workload supplies its own startup code, UART output and freestanding
+headers in `workload/`; it does not require a target C library.
+The installer fetches the
 pinned XiangShan source and submodules into `XiangShan/` and downloads the
 revision's Mill launcher if needed. It uses this repository's locked CIRCT SDK
 for the upstream SystemVerilog lowering and compiles a separate patched
