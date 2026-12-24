@@ -7,10 +7,8 @@ benchmark_select_threads() {
         1|4|8) benchmark_threads=("$selected") ;;
         *) echo 'BENCH_THREADS must be 1, 4 or 8' >&2; return 2 ;;
     esac
-    # --8_threads supplements a single-count selection. The default set
-    # and the eight-only selection already include the eight-thread pair.
-    if [[ ${2:-0} == 1 && ( "$selected" == 1 || "$selected" == 4 ) ]]; then
-        benchmark_threads+=(8)
+    if [[ ${2:-0} == 1 ]]; then
+        benchmark_threads+=(16)
     fi
 }
 

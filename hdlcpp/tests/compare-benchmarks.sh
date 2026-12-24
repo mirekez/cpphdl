@@ -9,27 +9,27 @@ if [[ " $* " == *' --help '* ]]; then
     printf '%s\n' 'Every comparison recompiles the simulators. C++ build jobs match each simulator’s reported thread count.'
     printf '%s\n' 'Use --earlgrey to run the full Earl Grey AES test for the OpenTitan comparison.'
     printf '%s\n' 'Use --8threads to run all six matrix-multiply comparisons at eight threads.'
-    printf '%s\n' 'Use --8_threads to add the eight-thread pair to the BENCH_THREADS selection.'
+    printf '%s\n' 'Use --16_threads to add the 16-thread pair to the BENCH_THREADS selection.'
     printf '%s\n' 'Set BENCH_THREADS to 1, 4 or 8 to select a single thread count for all fixtures. BENCH_WORK_ROOT selects the report directory.'
     exit 0
 fi
 eight=0
-include_eight=0
+include_sixteen=0
 opentitan_args=()
 opentitan_label=opentitan-ibex
 for argument; do
     case "$argument" in
         --8threads) eight=1 ;;
-        --8_threads) include_eight=1 ;;
+        --16_threads) include_sixteen=1 ;;
         --earlgrey)
             opentitan_args=(--earlgrey)
             opentitan_label=opentitan-earlgrey ;;
-        *) printf '%s\n' 'Usage: compare-benchmarks.sh [--earlgrey] [--8threads|--8_threads] [--help]' >&2
+        *) printf '%s\n' 'Usage: compare-benchmarks.sh [--earlgrey] [--8threads] [--16_threads] [--help]' >&2
            exit 2 ;;
     esac
 done
 if ((eight)); then BENCH_THREADS=8; fi
-benchmark_select_threads "${BENCH_THREADS:-}" "$include_eight"
+benchmark_select_threads "${BENCH_THREADS:-}" "$include_sixteen"
 
 collect_rows() {
     local result=$1
@@ -51,8 +51,9 @@ collect_rows() {
             next
         }
         detailed && $1=="hdlcpp" { conversion=$2; next }
-        detailed && $1 ~ /^(verilator|cpphdl-native-graph)(-(4|8)threads)?$/ {
-            threads=($1 ~ /-8threads$/ ? 8 : ($1 ~ /-4threads$/ ? 4 : 1))
+        detailed && $1 ~ /^(verilator|cpphdl-native-graph)(-[0-9]+threads)?$/ {
+            threads=1
+            if (match($1, /[0-9]+threads$/)) threads=substr($1,RSTART)+0
             backend=($1 ~ /^verilator/ ? "verilator" : "native")
             build[threads, backend]=$2
             run[threads, backend]=$run_field
@@ -106,7 +107,7 @@ for fixture in cva6 openc910 opentitan veer-eh2 vortex serv; do
         args=("${opentitan_args[@]}")
     fi
     if ((eight)); then args+=(--8threads); fi
-    if ((include_eight)); then args+=(--8_threads); fi
+    if ((include_sixteen)); then args+=(--16_threads); fi
     "$test_dir/$fixture/.compare.sh" "${args[@]}" 2>&1 | tee "$log" || failed=1
     result=$(sed -n 's/^BENCH_REPORT //p' "$log")
     if [[ ! -f "$result" ]]; then result=/dev/null; fi

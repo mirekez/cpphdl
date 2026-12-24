@@ -199,12 +199,12 @@ compilation_inputs() {
 fingerprint() {
     local mode=$1 runtime
     case "$mode" in
-        verilator|verilator-4threads|verilator-8threads)
+        verilator|verilator-4threads|verilator-8threads|verilator-16threads)
             [[ -n "$CXX" ]] || die 'install clang++ or set CPPHDL_CXX'
             runtime=$(verilator_runtime) || return
             ;;
         hdlcpp) ;;
-        cpphdl|cpphdl-optimize-combs|cpphdl-native-graph|cpphdl-native-graph-4threads|cpphdl-native-graph-8threads)
+        cpphdl|cpphdl-optimize-combs|cpphdl-native-graph|cpphdl-native-graph-4threads|cpphdl-native-graph-8threads|cpphdl-native-graph-16threads)
             [[ -n "$CXX" && -n "$CPPHDL" ]] || die 'build cpphdl and install clang++, or set CPPHDL and CPPHDL_CXX'
             ;;
         *) die "unknown backend $mode" ;;
@@ -280,16 +280,16 @@ prepare() {
 }
 
 simulator_backends() {
-    local all=$1 eight=${2:-0} include_eight=${3:-0}
+    local all=$1 eight=${2:-0} include_sixteen=${3:-0}
     source "$(dirname -- "${BASH_SOURCE[0]}")/../benchmark-threads.sh"
     if ((eight)); then
-        benchmark_simulators 8
+        benchmark_simulators 8 "$include_sixteen"
     elif ((all)); then
         # The additional backends use the single-thread Verilator reference.
-        benchmark_simulators ''
+        benchmark_simulators '' "$include_sixteen"
         benchmark_modes+=(cpphdl-optimize-combs cpphdl)
     else
-        benchmark_simulators "${BENCH_THREADS:-}" "$include_eight"
+        benchmark_simulators "${BENCH_THREADS:-}" "$include_sixteen"
     fi
 }
 
@@ -298,6 +298,7 @@ verilator_model() {
     case "$mode" in
         verilator-4threads) threads=4 ;;
         verilator-8threads) threads=8 ;;
+        verilator-16threads) threads=16 ;;
     esac
     runtime=$(verilator_runtime)
     patch --output="$output/ariane_tb.cpp" "$SOURCE/corev_apu/tb/ariane_tb.cpp" "$SCRIPT_DIR/ariane-benchmark.patch"
@@ -383,10 +384,11 @@ build_model() {
         [[ ! -e "$output" ]] || rm -r -- "$output"
         mkdir -p "$output"
         case "$mode" in
-            verilator|verilator-4threads|verilator-8threads) verilator_model "$mode" "$output" ;;
+            verilator|verilator-4threads|verilator-8threads|verilator-16threads) verilator_model "$mode" "$output" ;;
             cpphdl-native-graph) stage "build-$mode" bash "$SCRIPT_DIR/build.sh" native "$output" 1 ;;
             cpphdl-native-graph-4threads) stage "build-$mode" bash "$SCRIPT_DIR/build.sh" native "$output" 4 ;;
             cpphdl-native-graph-8threads) stage "build-$mode" bash "$SCRIPT_DIR/build.sh" native "$output" 8 ;;
+            cpphdl-native-graph-16threads) stage "build-$mode" bash "$SCRIPT_DIR/build.sh" native "$output" 16 ;;
             cpphdl|cpphdl-optimize-combs) stage "build-$mode" bash "$SCRIPT_DIR/build.sh" cpp "$mode" "$signature" ;;
             *) die "unknown build $mode" ;;
         esac
@@ -653,6 +655,7 @@ simulation_affinity() {
     case "$mode" in
         *-4threads) limit=4; override=${CVA6_CPUS4:-} ;;
         *-8threads) limit=8; override=${CVA6_CPUS8:-} ;;
+        *-16threads) limit=16; override=${CVA6_CPUS16:-} ;;
     esac
     if [[ -n "$override" ]]; then
         printf '%s\n' "$override"
@@ -696,7 +699,7 @@ run_stats() {
 run_model() {
     local mode=$1 seconds cycles commits stats baseline
     local reference_mode=verilator reference="$ROOT/reference"
-    if [[ "$mode" == *-8threads || ( "$mode" == *-4threads && ${BENCH_THREADS:-} == 4 ) ]]; then
+    if [[ "$mode" == *-8threads || "$mode" == *-16threads || ( "$mode" == *-4threads && ${BENCH_THREADS:-} == 4 ) ]]; then
         reference_mode="verilator-${mode##*-}"
         reference="$ROOT/reference-${mode##*-}"
     fi
@@ -752,7 +755,7 @@ main() {
         echo 'Defaults in this folder: ./cva6 for the checkout and ./build for artifacts.'
         echo 'RISCV_HOME selects the RV32 toolchain directory (default $HOME/riscv). RISCV takes precedence if set.'
         echo 'Other overrides: CVA6_SRC, CVA6_WORK_ROOT, CVA6_CROSS_COMPILE, SPIKE_INSTALL_DIR.'
-        echo 'Tools: HDLCPP, CPPHDL, CPPHDL_CXX, VERILATOR. Optional affinity: CVA6_CPU, CVA6_CPUS4, CVA6_CPUS8.'
+        echo 'Tools: HDLCPP, CPPHDL, CPPHDL_CXX, VERILATOR. Optional affinity: CVA6_CPU, CVA6_CPUS4, CVA6_CPUS8, CVA6_CPUS16.'
         return
     fi
     initialize

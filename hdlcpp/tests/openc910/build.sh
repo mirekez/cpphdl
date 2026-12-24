@@ -182,6 +182,7 @@ simulation_threads() {
     case "$1" in
         *-4threads) printf '%s\n' 4 ;;
         *-8threads) printf '%s\n' 8 ;;
+        *-16threads) printf '%s\n' 16 ;;
         *) printf '%s\n' 1 ;;
     esac
 }
@@ -315,7 +316,7 @@ native_build() {
     CXX=$(host_cxx)
     cpphdl=$(cpphdl_tool)
     case "$mode" in
-        cpphdl-native-graph|cpphdl-native-graph-4threads|cpphdl-native-graph-8threads) ;;
+        cpphdl-native-graph|cpphdl-native-graph-4threads|cpphdl-native-graph-8threads|cpphdl-native-graph-16threads) ;;
         *) die 'invalid native backend' ;;
     esac
     threads=$(simulation_threads "$mode")
@@ -407,9 +408,9 @@ build_model() {
     rm -f -- "$ROOT/stamps/$mode" "$ROOT/stamps/$mode.time"
     case "$mode" in
         hdlcpp) stage conversion bash "$SCRIPT_DIR/convert.sh" ;;
-        verilator|verilator-4threads|verilator-8threads)
+        verilator|verilator-4threads|verilator-8threads|verilator-16threads)
             stage "build-$mode" bash "$SCRIPT_DIR/build.sh" verilate "$mode" ;;
-        cpphdl-native-graph|cpphdl-native-graph-4threads|cpphdl-native-graph-8threads)
+        cpphdl-native-graph|cpphdl-native-graph-4threads|cpphdl-native-graph-8threads|cpphdl-native-graph-16threads)
             stage "build-$mode" bash "$SCRIPT_DIR/build.sh" native "$mode" ;;
         cpphdl|cpphdl-optimize-combs) stage "build-$mode" bash "$SCRIPT_DIR/build.sh" cpp "$mode" ;;
         *) die "unknown backend $mode" ;;
@@ -427,7 +428,9 @@ build_model() {
 
 openc910_backends() {
     source "$SCRIPT_DIR/../benchmark-threads.sh"
-    if (($1)); then benchmark_simulators 8; else benchmark_simulators "${BENCH_THREADS:-}" "${2:-0}"; fi
+    local selected=${BENCH_THREADS:-}
+    if (($1)); then selected=8; fi
+    benchmark_simulators "$selected" "${2:-0}"
     benchmark_modes=("${benchmark_modes[0]}" hdlcpp "${benchmark_modes[@]:1}")
 }
 
@@ -454,6 +457,7 @@ simulate() {
         1) affinity=${OPENC910_CPU:-} ;;
         4) affinity=${OPENC910_CPUS4:-} ;;
         8) affinity=${OPENC910_CPUS8:-} ;;
+        16) affinity=${OPENC910_CPUS16:-} ;;
     esac
     if [[ -z "$affinity" ]]; then
         local allowed cpu siblings
@@ -505,7 +509,7 @@ workload_ready() {
 run_model() {
     local mode=$1 label phase validation timed
     local reference_mode=verilator
-    if [[ "$mode" == *-8threads || ( "$mode" == *-4threads && ${BENCH_THREADS:-} == 4 ) ]]; then
+    if [[ "$mode" == *-8threads || "$mode" == *-16threads || ( "$mode" == *-4threads && ${BENCH_THREADS:-} == 4 ) ]]; then
         reference_mode="verilator-${mode##*-}"
     fi
     local reference="$ROOT/runs/$reference_mode"
@@ -550,7 +554,7 @@ main() {
         echo 'Pinned one-core OpenC910, using the shared 32x32 integer matmul with five repeats.'
         echo 'Use .build_all.sh to build both simulators at 1, 4 and 8 threads, or .compare.sh to run the comparison.'
         echo 'Use --8threads for only the eight-thread pair. Use .build_all.sh --rebuild to force recompilation.'
-        echo 'Optional affinity: OPENC910_CPU, OPENC910_CPUS4, OPENC910_CPUS8.'
+        echo 'Optional affinity: OPENC910_CPU, OPENC910_CPUS4, OPENC910_CPUS8, OPENC910_CPUS16.'
         echo 'Artifacts default to ./build (override OPENC910_WORK_ROOT).'
         return
     fi

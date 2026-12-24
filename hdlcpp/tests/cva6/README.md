@@ -44,7 +44,7 @@ for the upstream Makefile.
 | `CPPHDL` | `build/Release/cpphdl`, `build/cpphdl`, or `PATH` |
 | `CPPHDL_CXX` | `clang++` on `PATH`, with a fallback to the project's `.conda/bin` |
 | `VERILATOR` | Verilator 5.050 on `PATH`, in the project's `.conda/bin`, or built under the work root |
-| `CVA6_CPU`, `CVA6_CPUS4`, `CVA6_CPUS8` | First one, four, or eight CPUs allowed by the caller's CPU affinity |
+| `CVA6_CPU`, `CVA6_CPUS4`, `CVA6_CPUS8`, `CVA6_CPUS16` | First 1, 4, 8 or 16 CPUs allowed by the caller's CPU affinity |
 
 A cross-compiler prefix can be a name on `PATH` or an absolute path such as
 `/opt/riscv/bin/riscv64-unknown-elf-`. The compiler must support
@@ -71,6 +71,8 @@ Both `./.build_all.sh` and `./.compare.sh` accept `--all` to add C++HDL with
 conversion, and simulators. Use `./.build_all.sh --rebuild` for a clean build
 without running the comparison. Verilator and native graph C++ builds use the
 simulator thread count as the build job limit.
+Run `./.compare.sh --16_threads` to add the 16-thread Verilator and native graph
+builds and runs to the default 1, 4 and 8 threads.
 Run `./.compare.sh --8threads` to compare only the eight-thread simulators,
 or `./.build_all.sh --8threads` to build them. The comparison saves
 `comparison-8threads.tsv` and uses the eight-thread Verilator retirement trace.

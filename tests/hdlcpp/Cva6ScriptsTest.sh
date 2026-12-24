@@ -58,12 +58,15 @@ EOF
     [[ $(find_benchmark_verilator) == "$TEST_ROOT/current-bin/verilator" ]]
 )
 (
-    unset CVA6_CPU CVA6_CPUS4 CVA6_CPUS8
+    unset CVA6_CPU CVA6_CPUS4 CVA6_CPUS8 CVA6_CPUS16
     first_cpu=$(simulation_affinity verilator)
     [[ $(taskset -c "$first_cpu" awk '/^Cpus_allowed_list:/ {print $2}' /proc/self/status) == "$first_cpu" ]]
     [[ $(simulation_affinity verilator-8threads) == "$(simulation_affinity cpphdl-native-graph-8threads)" ]]
     CVA6_CPUS8=$first_cpu
     [[ $(simulation_affinity cpphdl-native-graph-8threads) == "$first_cpu" ]]
+    [[ $(simulation_affinity verilator-16threads) == "$(simulation_affinity cpphdl-native-graph-16threads)" ]]
+    CVA6_CPUS16=$first_cpu
+    [[ $(simulation_affinity cpphdl-native-graph-16threads) == "$first_cpu" ]]
 )
 (
     unset BENCH_THREADS
@@ -74,14 +77,17 @@ EOF
     [[ ${benchmark_modes[*]} == 'verilator-8threads cpphdl-native-graph-8threads' ]]
     BENCH_THREADS=4 simulator_backends 0
     [[ ${benchmark_modes[*]} == 'verilator-4threads cpphdl-native-graph-4threads' ]]
+    extra='verilator-16threads cpphdl-native-graph-16threads'
     simulator_backends 0 0 1
-    [[ ${benchmark_modes[*]} == "$expected" ]]
+    [[ ${benchmark_modes[*]} == "$expected $extra" ]]
+    simulator_backends 0 1 1
+    [[ ${benchmark_modes[*]} == "verilator-8threads cpphdl-native-graph-8threads $extra" ]]
     BENCH_THREADS=1 simulator_backends 0 0 1
-    [[ ${benchmark_modes[*]} == 'verilator cpphdl-native-graph verilator-8threads cpphdl-native-graph-8threads' ]]
+    [[ ${benchmark_modes[*]} == "verilator cpphdl-native-graph $extra" ]]
     BENCH_THREADS=4 simulator_backends 0 0 1
-    [[ ${benchmark_modes[*]} == 'verilator-4threads cpphdl-native-graph-4threads verilator-8threads cpphdl-native-graph-8threads' ]]
+    [[ ${benchmark_modes[*]} == "verilator-4threads cpphdl-native-graph-4threads $extra" ]]
     BENCH_THREADS=8 simulator_backends 0 0 1
-    [[ ${benchmark_modes[*]} == 'verilator-8threads cpphdl-native-graph-8threads' ]]
+    [[ ${benchmark_modes[*]} == "verilator-8threads cpphdl-native-graph-8threads $extra" ]]
     BENCH_THREADS=4 simulator_backends 1
     [[ ${benchmark_modes[*]} == "$expected cpphdl-optimize-combs cpphdl" ]]
     if BENCH_THREADS=2 simulator_backends 0 2>/dev/null; then exit 1; fi
@@ -123,6 +129,8 @@ normalize_commits verilator-4threads "$TEST_ROOT/reference.log" > "$TEST_ROOT/re
 cmp "$TEST_ROOT/reference" "$TEST_ROOT/reference4"
 normalize_commits verilator-8threads "$TEST_ROOT/reference.log" > "$TEST_ROOT/reference8"
 cmp "$TEST_ROOT/reference" "$TEST_ROOT/reference8"
+normalize_commits verilator-16threads "$TEST_ROOT/reference.log" > "$TEST_ROOT/reference16"
+cmp "$TEST_ROOT/reference" "$TEST_ROOT/reference16"
 normalize_commits cpphdl "$TEST_ROOT/candidate.log" > "$TEST_ROOT/candidate"
 cmp "$TEST_ROOT/reference" "$TEST_ROOT/candidate"
 sed '1s/trap=0/trap=1/' "$TEST_ROOT/candidate.log" > "$TEST_ROOT/bad.log"

@@ -48,6 +48,8 @@ default C++HDL and optimize-combs backends. For individual runs, establish the
 validation trace with `.run_openc910_verilator.sh` first and run
 `.build_openc910_hdlcpp.sh` before building the C++HDL models.
 
+Run `./.compare.sh --16_threads` to add the 16-thread Verilator and native graph
+builds and runs to the default 1, 4 and 8 threads.
 Run `./.compare.sh --8threads` for only the eight-thread pair. It rebuilds the
 workload, saves `build/comparison-8threads.tsv`, and uses the eight-thread
 Verilator retirement trace for validation. The separate `-8threads` build and
@@ -88,8 +90,8 @@ when present and look for Verilator on `PATH` or in that Conda environment. The 
 checks `PATH` for `riscv64-unknown-elf-`, `riscv64-linux-gnu-` and
 `riscv32-unknown-elf-`, then checks `~/riscv/bin` for the bare-metal toolchains.
 Set `CPPHDL_CXX`, `CPPHDL`, `HDLCPP`, `VERILATOR` or `OPENC910_CROSS` to
-override discovery. Set `OPENC910_CPU`, `OPENC910_CPUS4`, or `OPENC910_CPUS8` to
-override affinity. The default selects up to one, four, or eight CPUs from the current
+override discovery. Set `OPENC910_CPU`, `OPENC910_CPUS4`, `OPENC910_CPUS8` or
+`OPENC910_CPUS16` to override affinity. The default selects up to 1, 4, 8 or 16 CPUs from the current
 process's affinity mask and prefers distinct physical cores.
 
 The original testbench is copied with retirement observation ports and explicit

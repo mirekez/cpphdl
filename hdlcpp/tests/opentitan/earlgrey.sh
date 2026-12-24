@@ -317,24 +317,24 @@ main() {
                 "Source checkout $script_dir/opentitan (shared with Ibex)." \
                 'Tools: FUSESOC (lowRISC ot-0.5.dev0 with Edalize 0.4.0), YOSYS (Slang), VERILATOR, HDLCPP, CPPHDL_CXX, srec_cat.' \
                 'Comparisons use 1, 4 and 8 threads in order. Set BENCH_THREADS to select one count.' \
-                'Use --8_threads to also compare at eight threads, or --8threads for eight only.' \
+                'Use --16_threads to also compare at 16 threads, or --8threads for eight only.' \
                 'Overrides: BENCH_WORK_ROOT, BENCH_THREADS, BENCH_CPUS.'
             return ;;
         verilator|native|all|compare) ;;
         *) die "unknown action $action" ;;
     esac
-    local include_eight=0 argument selected=${BENCH_THREADS:-}
+    local include_sixteen=0 argument selected=${BENCH_THREADS:-}
     shift
     for argument; do
         case "$action/$argument" in
-            compare/--8_threads) include_eight=1 ;;
+            compare/--16_threads) include_sixteen=1 ;;
             compare/--8threads) selected=8; threads=8 ;;
             *) die "unexpected argument $argument" ;;
         esac
     done
     local -a counts=("$threads")
     if [[ "$action" == compare || "$action" == all ]]; then
-        benchmark_select_threads "$selected" "$include_eight"
+        benchmark_select_threads "$selected" "$include_sixteen"
         counts=("${benchmark_threads[@]}")
     fi
     if [[ "$action" == compare ]]; then export CCACHE_DISABLE=1 OBJCACHE=; fi

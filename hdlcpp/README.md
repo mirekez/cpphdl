@@ -77,10 +77,11 @@ BENCH_THREADS=4 BENCH_TEMPORAL=0 CPPHDL_NATIVE_DISPATCH=auto bash hdlcpp/tests/o
 Replace `opentitan` with `veer-eh2`, `serv` or `vortex` to compare those designs. Use
 `bash hdlcpp/tests/compare-benchmarks.sh` for all six matrix benchmarks.
 `BENCH_THREADS` selects `1`, `4` or `8`; omit it to run all three counts.
-On any `.compare.sh` or `compare-benchmarks.sh`, `--8_threads` adds the
-eight-thread build and run for both simulators if not already selected.
-For example, `BENCH_THREADS=4 bash hdlcpp/tests/compare-benchmarks.sh --8_threads`
-compares four and eight threads. The older `--8threads` selects **only** eight.
+On any `.compare.sh` or `compare-benchmarks.sh`, `--16_threads` adds a
+16-thread build and run for both simulators. With the default selection this
+runs 1, 4, 8 and 16 threads. For example,
+`BENCH_THREADS=4 bash hdlcpp/tests/compare-benchmarks.sh --16_threads`
+compares 4 and 16 threads. The older `--8threads` selects **only** eight.
 
 Each comparison rebuilds the simulators. For temporal runs, the `Temporal:`
 log line reports accepted speculative blocks and cycles completed by extra

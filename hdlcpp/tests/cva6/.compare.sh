@@ -22,28 +22,28 @@ build_measurement() {
 }
 
 compare() {
-    local all=0 eight=0 include_eight=0 argument
+    local all=0 eight=0 include_sixteen=0 argument
     export CVA6_REBUILD=1 OBJCACHE=
     for argument in "$@"; do
         case "$argument" in
             --help)
-                echo 'Usage: .compare.sh [--all | --8threads] [--8_threads]'
+                echo 'Usage: .compare.sh [--all | --8threads] [--16_threads]'
                 echo 'Clone the local CVA6 checkout, then compare Verilator and native graph with one, four and eight threads.'
                 echo '--all also tests optimize-combs and default C++HDL.'
                 echo '--8threads compares only the eight-thread simulators.'
-                echo '--8_threads adds the eight-thread pair to the BENCH_THREADS selection.'
+                echo '--16_threads adds the 16-thread pair to the BENCH_THREADS selection.'
                 echo 'Every comparison rebuilds the workload, conversion and simulators.'
                 echo 'Compilation includes lowering and linking. Execution measures the simulator work loop.'
                 return ;;
             --rebuild) ;;
             --all) all=1 ;;
             --8threads) eight=1 ;;
-            --8_threads) include_eight=1 ;;
-            *) die 'usage: .compare.sh [--all | --8threads] [--8_threads]' ;;
+            --16_threads) include_sixteen=1 ;;
+            *) die 'usage: .compare.sh [--all | --8threads] [--16_threads]' ;;
         esac
     done
     ((!all || !eight)) || die '--all and --8threads cannot be combined'
-    simulator_backends "$all" "$eight" "$include_eight"
+    simulator_backends "$all" "$eight" "$include_sixteen"
     initialize
     exec 9> "$ROOT/.lock"
     flock -n 9 || die "another CVA6 build/run owns $ROOT"
@@ -65,7 +65,7 @@ compare() {
         read -r _ seconds _ cycles _ commits _ < "$ROOT/runs/$mode/result.txt"
         if [[ "$mode" == verilator* ]]; then references[$mode]=$seconds; fi
         baseline=verilator
-        if [[ "$mode" == *-?threads ]]; then baseline="verilator-${mode##*-}"; fi
+        if [[ "$mode" == *-*threads ]]; then baseline="verilator-${mode##*-}"; fi
         baseline=${references[$baseline]}
         speedup=$(awk -v reference="$baseline" -v elapsed="$seconds" 'BEGIN {printf "%.3f", reference/elapsed}')
         printf '%s\t%s\t%s\t%s\t%s\t%s\tPASS\t%s\n' "$mode" "$BUILD_SECONDS" "$BUILD_STATE" "$seconds" "$cycles" "$commits" "$speedup" >> "$report"
