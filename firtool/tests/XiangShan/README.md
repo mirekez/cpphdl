@@ -31,12 +31,17 @@ already built executable.
 | Optimized combs | `./.build_XiangShan_cpphdl-optimize-combs.sh` | `./.run_XiangShan_cpphdl-optimize-combs.sh` |
 | Native graph | `./.build_XiangShan_cpphdl-native-graph.sh` | `./.run_XiangShan_cpphdl-native-graph.sh` |
 
-Run `./.compare.sh` for a one- and four-thread comparison of Verilator and
-native graph. It builds missing configurations at `-O2` and checks that
+Run `./.compare.sh` to compare Verilator and native graph at 1, 4 and 8
+simulation threads. Add `--16_threads` to include 16 threads for both
+simulators. It builds missing configurations at `-O2` and checks that
 their checksums and simulated core cycle counts match. Use `--runs 3` to
 repeat each configuration or `--rebuild` to invoke the build scripts again.
-The summary includes the speedup against Verilator at the same thread count
-and the speedup from one to four threads for each backend. Each comparison
+Each thread count gets one row with Verilator and native graph compile and
+run times in seconds. Compile time measures the entire backend build command,
+including any generation and linking it performs. A skipped build shows
+`cached`; `--rebuild` times both builders but can reuse intermediate files.
+Speedup is the Verilator median run time divided by the native graph median
+run time at the same thread count, excluding build time. Each comparison
 saves its logs, timings, and summary under `build/logs/compare.*`. Set
 `XIANGSHAN_THREADS=4` when invoking a Verilator or native-graph build or run
 script directly.

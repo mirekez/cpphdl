@@ -1,16 +1,20 @@
 #!/usr/bin/env bash
-# Shared one- and four-thread benchmark driver. Entry points select their builders and runners.
+# Shared benchmark driver. Entry points select their builders and runners.
 compare_backends() {
   local runs=${comparison_default_runs:-1} rebuild=0 threads backend key run timing log
+  local -a thread_counts=(1 4 8)
   while (($#)); do
     case "$1" in
       -h|--help)
-        printf '%s\n' "Usage: .compare.sh [--runs N] [--rebuild]" \
-          "Compare Verilator and C++HDL native graph at one and four simulation threads." \
+        printf '%s\n' "Usage: .compare.sh [--runs N] [--rebuild] [--16_threads]" \
+          "Compare Verilator and C++HDL native graph at 1, 4 and 8 simulation threads." \
+          "--16_threads also builds and runs both simulators at 16 threads." \
           "Reuse available simulator builds and call the build scripts for missing ones." \
-          "--rebuild calls the build scripts for every configuration."
+          "--rebuild times the build scripts for every configuration; skipped builds show cached." \
+          "Run times are medians. Speedup is Verilator run time divided by native graph run time."
         return ;;
       --rebuild) rebuild=1 ;;
+      --16_threads) thread_counts=(1 4 8 16) ;;
       --runs)
         (($# >= 2)) || { echo 'error: --runs requires a positive integer' >&2; return 2; }
         runs=$2
@@ -35,13 +39,16 @@ compare_backends() {
   comparison_setup
 
   local -A ready=()
-  for threads in 1 4; do
+  # Keep Bash's elapsed time separate from the builder's stdout and stderr.
+  local TIMEFORMAT='%R'
+  for threads in "${thread_counts[@]}"; do
     for backend in verilator native-graph; do
       key="$backend.$threads"
       if ((rebuild)) || ! comparison_has_build "$backend" "$threads"; then
         printf 'Building %s with %s simulation thread(s). Log: %s\n' \
           "$backend" "$threads" "$results/$key.build.log"
-        if ! comparison_build "$backend" "$threads" >"$results/$key.build.log" 2>&1; then
+        if ! { time comparison_build "$backend" "$threads" >"$results/$key.build.log" 2>&1; } \
+            2>"$results/$key.build.seconds"; then
           tail -n 20 "$results/$key.build.log" >&2
           echo 'BUILD FAILED' >"$results/$key.status"
           continue
@@ -52,7 +59,7 @@ compare_backends() {
   done
   comparison_lock_builds
   for ((run = 1; run <= runs; ++run)); do
-    for threads in 1 4; do
+    for threads in "${thread_counts[@]}"; do
       for backend in verilator native-graph; do
         key="$backend.$threads"
         [[ ${ready[$key]+set} ]] || continue
@@ -67,7 +74,8 @@ compare_backends() {
     done
   done
 
-  python3 - "$results" "$runs" "$comparison_title" "$comparison_signature" "${comparison_check_cycles:-0}" <<'PY'
+  python3 - "$results" "$runs" "$comparison_title" "$comparison_signature" \
+    "${comparison_check_cycles:-0}" "${thread_counts[@]}" <<'PY'
 from math import isfinite
 from pathlib import Path
 from statistics import median
@@ -76,13 +84,21 @@ import sys
 
 results, runs, title, signature = Path(sys.argv[1]), int(sys.argv[2]), sys.argv[3], sys.argv[4]
 check_cycles = sys.argv[5] == "1"
+thread_counts = [int(count) for count in sys.argv[6:]]
 cycle_pattern = re.compile(r"XiangShan target cycles: (\d+)|cycleCnt = (\d+)|"
                            r"Native graph simulation finished after (\d+) cycles")
 rows = {}
+builds = {}
 cycle_counts = {}
-for threads in (1, 4):
+for threads in thread_counts:
     for backend in ("verilator", "native-graph"):
         key = f"{backend}.{threads}"
+        timing = results / f"{key}.build.seconds"
+        builds[backend, threads] = "cached"
+        if timing.exists():
+            # Bash's time keyword uses the current locale's decimal separator.
+            elapsed = float(timing.read_text().strip().replace(",", "."))
+            builds[backend, threads] = f"{elapsed:.2f}"
         status = results / f"{key}.status"
         if status.exists():
             rows[backend, threads] = (None, status.read_text().strip())
@@ -116,14 +132,18 @@ if check_cycles:
                 for key, (elapsed, status) in rows.items()}
 
 lines = [f"{title}, -O2, {runs} run(s) per configuration",
-         f"{'Backend':<18} {'Threads':>7} {'Median seconds':>15} {'Verilator / backend':>20} {'1T / 4T':>10}  Result"]
-for (backend, threads), (seconds, status) in rows.items():
-    reference = rows["verilator", threads][0]
-    single = rows[backend, 1][0]
-    time = f"{seconds:.2f}" if seconds is not None else "-"
-    ratio = f"{reference / seconds:.2f}x" if reference and seconds else "-"
-    scaling = f"{single / seconds:.2f}x" if threads == 4 and single and seconds else "-"
-    lines.append(f"{backend:<18} {threads:7} {time:>15} {ratio:>20} {scaling:>10}  {status}")
+         "Run times are medians. Speedup = Verilator run time / native graph run time.",
+         "Threads  Verilator compile s  Native graph compile s  Verilator run s  Native graph run s  Speedup  Result"]
+for threads in thread_counts:
+    verilator, v_status = rows["verilator", threads]
+    native, n_status = rows["native-graph", threads]
+    v_run = f"{verilator:.2f}" if verilator else "-"
+    n_run = f"{native:.2f}" if native else "-"
+    speedup = f"{verilator / native:.2f}x" if verilator and native else "-"
+    result = "; ".join(f"{backend}: {status}" for backend, status in
+                       (("Verilator", v_status), ("Native graph", n_status)) if status != "PASS") or "PASS"
+    lines.append(f"{threads:7}  {builds['verilator', threads]:>19}  {builds['native-graph', threads]:>22}  "
+                 f"{v_run:>15}  {n_run:>18}  {speedup:>7}  {result}")
 if check_cycles and len(passed_cycles) == 1:
     lines.append(f"Successful runs matched at {next(iter(passed_cycles)):,} simulated core cycles.")
 lines.append(f"Logs and timings: {results}")

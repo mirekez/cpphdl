@@ -44,7 +44,7 @@ sim="$CHIPYARD_ROOT/sims/verilator/simulator-chipyard.harness-RocketConfig"
 verilator_options=()
 if [[ -n ${RV64_VERILATOR_BUILD_DIR:-} ]]; then
   threads=${RV64_THREADS:-1}
-  [[ $threads == 1 || $threads == 4 ]] || { echo 'error: RV64_THREADS must be 1 or 4' >&2; exit 2; }
+  [[ $threads =~ ^(1|4|8|16)$ ]] || { echo 'error: RV64_THREADS must be 1, 4, 8 or 16' >&2; exit 2; }
   sim="$RV64_VERILATOR_BUILD_DIR/simulator-chipyard.harness-RocketConfig"
   mkdir -p "$RV64_VERILATOR_BUILD_DIR"
   verilator_options=("sim=$sim" "model_dir=$RV64_VERILATOR_BUILD_DIR/obj" "VERILATOR_THREADS=$threads"
