@@ -308,6 +308,7 @@ verilator_model() {
     cat > "$output/host.mk" <<EOF
 verilate_command := \$(subst corev_apu/tb/ariane_tb.cpp,$output/ariane_tb.cpp,\$(verilate_command))
 verilate_command := \$(subst -lfesvr -lriscv -ldisasm -lyaml-cpp,$FESVR/lib/libfesvr.a,\$(verilate_command))
+verilate_command += -CFLAGS "-DCVA6_BENCH_THREADS=$threads"
 EOF
     stage "build-$mode" make -C "$SOURCE" -f Makefile -f "$output/host.mk" verilate \
         "verilator=$VERILATOR" "VL_INC_DIR=$runtime/include" "RISCV=$FESVR" "SPIKE_INSTALL_DIR=$FESVR" \
@@ -683,6 +684,11 @@ simulate() {
     for variable in "${!CPPHDL_@}" "${!HDLCPP_@}" "${!CVA6_@}" "${!NATIVE_@}"; do [[ -z "$variable" ]] || unset "$variable"; done
     unset LD_PRELOAD
     export CVA6_BENCH_STATS=1
+    # Linux uses the stack limit at exec as the default for each pthread.
+    # The build's 256 MiB stacks leave too little address space for CVA6 at 16T.
+    if [[ "$mode" == *-*threads ]]; then
+        ulimit -S -s 32768
+    fi
     if [[ "$mode" == verilator* ]]; then
         exec taskset -c "$affinity" "$ROOT/$mode/Variane_testharness" --seed=1 --max-cycles="$max" "$ELF" "+elf_file=$ELF"
     fi

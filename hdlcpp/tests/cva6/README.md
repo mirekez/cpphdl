@@ -77,6 +77,17 @@ Run `./.compare.sh --8threads` to compare only the eight-thread simulators,
 or `./.build_all.sh --8threads` to build them. The comparison saves
 `comparison-8threads.tsv` and uses the eight-thread Verilator retirement trace.
 
+To retry the 16-thread pair after an interrupted comparison, keep the same
+toolchain and work root. These commands reuse the existing ELF and verified
+HDLCPP conversion and rebuild only stale or missing simulators:
+
+```bash
+./build.sh build verilator-16threads
+./build.sh run verilator-16threads
+./build.sh build cpphdl-native-graph-16threads
+./build.sh run cpphdl-native-graph-16threads
+```
+
 ## Reading the results
 
 The comparison writes `comparison.tsv` and `conversion-time.txt` under the

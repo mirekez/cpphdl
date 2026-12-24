@@ -69,6 +69,19 @@ EOF
     [[ $(simulation_affinity cpphdl-native-graph-16threads) == "$first_cpu" ]]
 )
 (
+    ROOT="$TEST_ROOT/stack-check"
+    ELF="$ROOT/unused"
+    unset CVA6_CPUS16
+    for mode in verilator-16threads cpphdl-native-graph-16threads; do
+        binary=run
+        if [[ "$mode" == verilator* ]]; then binary=Variane_testharness; fi
+        mkdir -p "$ROOT/$mode"
+        printf '%s\n' '#!/usr/bin/env bash' 'ulimit -S -s' > "$ROOT/$mode/$binary"
+        chmod +x "$ROOT/$mode/$binary"
+        [[ $(simulate "$mode" timed) == 32768 ]]
+    done
+)
+(
     unset BENCH_THREADS
     expected='verilator cpphdl-native-graph verilator-4threads cpphdl-native-graph-4threads verilator-8threads cpphdl-native-graph-8threads'
     simulator_backends 0
