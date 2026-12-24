@@ -63,7 +63,7 @@ EOF
     if ((short_workload)); then
         prepare_wishbone 4 1 0x48b4410d
     else
-        prepare_wishbone 32 1 0xd687fdc5
+        prepare_wishbone 32 10 0xd6d5c5c5
     fi
 }
 

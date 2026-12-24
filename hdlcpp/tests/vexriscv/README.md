@@ -19,8 +19,9 @@ two-state tie-off for the unused compressed-instruction flag. HDLCPP
 converts the Verilog directly to a C++HDL native graph. Neither FIRTool
 nor Yosys is needed.
 
-The default workload multiplies two 32x32 integer matrices once
-(`0xd687fdc5`). The short 4x4 workload (`0x48b4410d`) is for smoke tests,
+The default workload runs ten 32x32 integer matrix multiplies
+(327,680 multiply-accumulates, checksum `0xd6d5c5c5`).
+The short 4x4 workload (`0x48b4410d`) is for smoke tests,
 not performance measurements. Each simulator checks the program output
 and exit status. Comparisons also require identical cycle counts, bus
 transaction counts and Wishbone trace hashes at every thread count.
