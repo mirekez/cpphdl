@@ -280,7 +280,7 @@ prepare() {
 }
 
 simulator_backends() {
-    local all=$1 eight=${2:-0}
+    local all=$1 eight=${2:-0} include_eight=${3:-0}
     source "$(dirname -- "${BASH_SOURCE[0]}")/../benchmark-threads.sh"
     if ((eight)); then
         benchmark_simulators 8
@@ -289,7 +289,7 @@ simulator_backends() {
         benchmark_simulators ''
         benchmark_modes+=(cpphdl-optimize-combs cpphdl)
     else
-        benchmark_simulators
+        benchmark_simulators "${BENCH_THREADS:-}" "$include_eight"
     fi
 }
 

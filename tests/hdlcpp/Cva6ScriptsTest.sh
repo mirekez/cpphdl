@@ -74,6 +74,14 @@ EOF
     [[ ${benchmark_modes[*]} == 'verilator-8threads cpphdl-native-graph-8threads' ]]
     BENCH_THREADS=4 simulator_backends 0
     [[ ${benchmark_modes[*]} == 'verilator-4threads cpphdl-native-graph-4threads' ]]
+    simulator_backends 0 0 1
+    [[ ${benchmark_modes[*]} == "$expected" ]]
+    BENCH_THREADS=1 simulator_backends 0 0 1
+    [[ ${benchmark_modes[*]} == 'verilator cpphdl-native-graph verilator-8threads cpphdl-native-graph-8threads' ]]
+    BENCH_THREADS=4 simulator_backends 0 0 1
+    [[ ${benchmark_modes[*]} == 'verilator-4threads cpphdl-native-graph-4threads verilator-8threads cpphdl-native-graph-8threads' ]]
+    BENCH_THREADS=8 simulator_backends 0 0 1
+    [[ ${benchmark_modes[*]} == 'verilator-8threads cpphdl-native-graph-8threads' ]]
     BENCH_THREADS=4 simulator_backends 1
     [[ ${benchmark_modes[*]} == "$expected cpphdl-optimize-combs cpphdl" ]]
     if BENCH_THREADS=2 simulator_backends 0 2>/dev/null; then exit 1; fi

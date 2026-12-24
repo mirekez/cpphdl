@@ -309,7 +309,7 @@ compile_graph() (
 
 main() {
     local action=${1:-help} threads=${BENCH_THREADS:-1}
-    if [[ ${2:-} == --help ]]; then action=help; fi
+    if [[ " $* " == *' --help '* ]]; then action=help; fi
     case "$action" in
         help|--help)
             printf '%s\n' 'Usage earlgrey.sh {verilator|native|all|compare}' \
@@ -317,15 +317,24 @@ main() {
                 "Source checkout $script_dir/opentitan (shared with Ibex)." \
                 'Tools: FUSESOC (lowRISC ot-0.5.dev0 with Edalize 0.4.0), YOSYS (Slang), VERILATOR, HDLCPP, CPPHDL_CXX, srec_cat.' \
                 'Comparisons use 1, 4 and 8 threads in order. Set BENCH_THREADS to select one count.' \
+                'Use --8_threads to also compare at eight threads, or --8threads for eight only.' \
                 'Overrides: BENCH_WORK_ROOT, BENCH_THREADS, BENCH_CPUS.'
             return ;;
         verilator|native|all|compare) ;;
         *) die "unknown action $action" ;;
     esac
-    (( $# == 1 )) || die 'expected one action'
+    local include_eight=0 argument selected=${BENCH_THREADS:-}
+    shift
+    for argument; do
+        case "$action/$argument" in
+            compare/--8_threads) include_eight=1 ;;
+            compare/--8threads) selected=8; threads=8 ;;
+            *) die "unexpected argument $argument" ;;
+        esac
+    done
     local -a counts=("$threads")
     if [[ "$action" == compare || "$action" == all ]]; then
-        benchmark_select_threads
+        benchmark_select_threads "$selected" "$include_eight"
         counts=("${benchmark_threads[@]}")
     fi
     if [[ "$action" == compare ]]; then export CCACHE_DISABLE=1 OBJCACHE=; fi

@@ -52,8 +52,8 @@ SystemVerilog conversion or Verilator scheduling.
 | Execution | How it works | Benchmark default |
 | --- | --- | --- |
 | Serial | One thread evaluates the graph cycle by cycle. | All designs at one thread |
-| Spatial | Workers evaluate independent parts of the graph within a cycle. | CVA6, OpenC910, VeeR EH2 and OpenTitan Earl Grey at multiple threads |
-| Temporal | Workers simulate predicted future cycle blocks. Only blocks whose starting state and host dependencies match are committed, in order. | OpenTitan Ibex, SERV and Vortex at multiple threads |
+| Spatial | Workers evaluate independent parts of the graph within a cycle. | CVA6, OpenC910 and OpenTitan Earl Grey at multiple threads |
+| Temporal | Workers simulate predicted future cycle blocks. Only blocks whose starting state and host dependencies match are committed, in order. | OpenTitan Ibex, VeeR EH2, SERV and Vortex at multiple threads |
 
 Spatial scheduling favors large independent logic cones. Temporal scheduling
 favors repetitive workloads and requires a checkpoint-aware testbench.
@@ -74,9 +74,14 @@ BENCH_THREADS=4 BENCH_TEMPORAL=1 bash hdlcpp/tests/opentitan/.compare.sh
 BENCH_THREADS=4 BENCH_TEMPORAL=0 CPPHDL_NATIVE_DISPATCH=auto bash hdlcpp/tests/opentitan/.compare.sh
 ```
 
-Replace `opentitan` with `serv` or `vortex` to compare those designs. Use
+Replace `opentitan` with `veer-eh2`, `serv` or `vortex` to compare those designs. Use
 `bash hdlcpp/tests/compare-benchmarks.sh` for all six matrix benchmarks.
 `BENCH_THREADS` selects `1`, `4` or `8`; omit it to run all three counts.
+On any `.compare.sh` or `compare-benchmarks.sh`, `--8_threads` adds the
+eight-thread build and run for both simulators if not already selected.
+For example, `BENCH_THREADS=4 bash hdlcpp/tests/compare-benchmarks.sh --8_threads`
+compares four and eight threads. The older `--8threads` selects **only** eight.
+
 Each comparison rebuilds the simulators. For temporal runs, the `Temporal:`
 log line reports accepted speculative blocks and cycles completed by extra
 workers. The thread count is a budget, not a measure of utilization.
@@ -84,7 +89,7 @@ workers. The thread count is a budget, not a measure of utilization.
 ### Build and runtime controls
 
 - **Build and run:** `BENCH_TEMPORAL=1` (default) enables temporal scheduling
-  only in the three supported multi-thread runners. Set `BENCH_TEMPORAL=0`
+  only in the four supported multi-thread runners. Set `BENCH_TEMPORAL=0`
   to use spatial scheduling instead. When using separate `.build_*.sh` and
   `.run_*.sh` scripts, set the same value for both: they select different
   build directories.

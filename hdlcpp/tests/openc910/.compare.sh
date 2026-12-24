@@ -4,22 +4,25 @@ SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 source "$SCRIPT_DIR/build.sh"
 export OPENC910_REBUILD=1 OBJCACHE=
 eight=0
+include_eight=0
 for argument; do
     case "$argument" in
         --help)
-            printf '%s\n' 'Usage: .compare.sh [--8threads]' \
+            printf '%s\n' 'Usage: .compare.sh [--8threads] [--8_threads]' \
                 'Compare the one-, four- and eight-thread simulators, or select just the eight-thread pair.' \
+                '--8_threads adds the eight-thread pair to the BENCH_THREADS selection.' \
                 'Every comparison rebuilds the workload, conversion and simulators.'
             exit 0 ;;
         --8threads) eight=1 ;;
-        *) die 'usage: .compare.sh [--8threads]' ;;
+        --8_threads) include_eight=1 ;;
+        *) die 'usage: .compare.sh [--8threads] [--8_threads]' ;;
     esac
 done
 initialize
 exec 9> "$ROOT/.lock"
 flock -n 9 || die 'another OpenC910 build/run owns this work root'
 results="$ROOT/comparison.tsv"
-openc910_backends "$eight"
+openc910_backends "$eight" "$include_eight"
 if [[ ${benchmark_modes[0]} != verilator ]]; then results="$ROOT/comparison-${benchmark_modes[0]##*-}.tsv"; fi
 printf 'Backend\tBuild seconds\tRun seconds\tCycles\tCommits\tValidation\tSpeedup\n' > "$results"
 printf 'BENCH_REPORT %s\n' "$results"

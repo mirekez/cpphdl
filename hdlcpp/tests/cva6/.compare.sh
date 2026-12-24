@@ -22,26 +22,28 @@ build_measurement() {
 }
 
 compare() {
-    local all=0 eight=0 argument
+    local all=0 eight=0 include_eight=0 argument
     export CVA6_REBUILD=1 OBJCACHE=
     for argument in "$@"; do
         case "$argument" in
             --help)
-                echo 'Usage: .compare.sh [--all | --8threads]'
+                echo 'Usage: .compare.sh [--all | --8threads] [--8_threads]'
                 echo 'Clone the local CVA6 checkout, then compare Verilator and native graph with one, four and eight threads.'
                 echo '--all also tests optimize-combs and default C++HDL.'
                 echo '--8threads compares only the eight-thread simulators.'
+                echo '--8_threads adds the eight-thread pair to the BENCH_THREADS selection.'
                 echo 'Every comparison rebuilds the workload, conversion and simulators.'
                 echo 'Compilation includes lowering and linking. Execution measures the simulator work loop.'
                 return ;;
             --rebuild) ;;
             --all) all=1 ;;
             --8threads) eight=1 ;;
-            *) die 'usage: .compare.sh [--all | --8threads]' ;;
+            --8_threads) include_eight=1 ;;
+            *) die 'usage: .compare.sh [--all | --8threads] [--8_threads]' ;;
         esac
     done
     ((!all || !eight)) || die '--all and --8threads cannot be combined'
-    simulator_backends "$all" "$eight"
+    simulator_backends "$all" "$eight" "$include_eight"
     initialize
     exec 9> "$ROOT/.lock"
     flock -n 9 || die "another CVA6 build/run owns $ROOT"

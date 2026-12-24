@@ -72,18 +72,22 @@ struct BenchCpu {
 #endif
         digest = (digest ^ word) * 1099511628211ull;
     }
+    template<class Word>
     static void check(uint32_t address) {
-        if (address > 0x20000 - 4 || address % 4) throw std::runtime_error("invalid RAM address");
+        if (address > 0x20000 - sizeof(Word) || address % sizeof(Word))
+            throw std::runtime_error("invalid RAM address");
     }
-    uint32_t load(uint32_t address) {
-        check(address);
-        uint32_t value = 0;
-        for (unsigned i = 0; i < 4; ++i) value |= uint32_t(ram[address+i]) << (8*i);
+    template<class Word = uint32_t>
+    Word load(uint32_t address) {
+        check<Word>(address);
+        Word value = 0;
+        for (unsigned i = 0; i < sizeof(Word); ++i) value |= Word(ram[address+i]) << (8*i);
         return value;
     }
-    void store(uint32_t address, unsigned mask, uint32_t data) {
-        check(address);
-        for (unsigned i = 0; i < 4; ++i)
+    template<class Word>
+    void store(uint32_t address, unsigned mask, Word data) {
+        check<Word>(address);
+        for (unsigned i = 0; i < sizeof(Word); ++i)
             if (mask & (1u << i)) ram[address+i] = uint8_t(data >> (8*i));
     }
 };

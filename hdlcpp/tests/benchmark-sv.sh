@@ -335,6 +335,7 @@ benchmark_help() {
         'build.sh prepare | build <backend> | run <backend> | build-all | compare' \
         'Backends: hdlcpp, verilator and cpphdl-native-graph (add -4threads or -8threads to the simulators).' \
         '--8threads selects eight threads for build-all or compare. Comparisons always rebuild.' \
+        '--8_threads also compares at eight threads when BENCH_THREADS selects 1 or 4.' \
         'Use --rebuild to force recompilation in the separate build scripts.' \
         'Tools: VERILATOR, HDLCPP, CPPHDL_CXX, CROSS_COMPILE. Missing HDLCPP is built automatically.' \
         'Overrides: BENCH_WORK_ROOT, BENCH_THREADS, BENCH_CPUS. BENCH_TEMPORAL=0 selects within-cycle scheduling.' \
@@ -345,7 +346,7 @@ benchmark_help() {
 
 benchmark_main() {
     local action=${1:-help} backend= argument threads
-    local rebuild=0 conversion_ready=0
+    local rebuild=0 conversion_ready=0 include_eight=0
     local -a thread_counts=()
     if [[ "$action" == help || "$action" == --help || " $* " == *' --help '* ]]; then benchmark_help; return; fi
     shift
@@ -373,6 +374,9 @@ benchmark_main() {
     esac
     for argument; do
         case "$argument" in
+            --8_threads)
+                [[ "$action" == compare ]] || die '--8_threads requires compare'
+                include_eight=1 ;;
             --8threads)
                 [[ "$action" == build-all || "$action" == compare ]] || die '--8threads requires build-all or compare'
                 local BENCH_THREADS=8 ;;
@@ -383,7 +387,7 @@ benchmark_main() {
         esac
     done
     if [[ "$action" == all || "$action" == build-all || "$action" == compare ]]; then
-        benchmark_select_threads
+        benchmark_select_threads "${BENCH_THREADS:-}" "$include_eight"
         thread_counts=("${benchmark_threads[@]}")
     fi
     for threads in "${thread_counts[@]}"; do

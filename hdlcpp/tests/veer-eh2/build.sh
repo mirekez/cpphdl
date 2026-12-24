@@ -4,6 +4,7 @@ script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 source "$script_dir/../benchmark-sv.sh"
 
 project=veer-eh2
+block_simulation=1
 url=https://github.com/chipsalliance/Cores-VeeR-EH2.git
 revision=32bdfe24c0194a5b625a70624144e4c6dec5f682
 description='VeeR EH2 default_mt AXI4, 8 KiB instruction cache, hart 0 running five 32x32 matrix multiplies.'
@@ -155,6 +156,7 @@ PY
 #include <stdexcept>
 #include <string>
 #include "simulator.h"
+#include "benchmark-blocks.h"
 #ifdef NATIVE
 #define GET64(name) (uint64_t(dut.name[1]) << 32 | dut.name[0])
 #define SET64(name, value) do { dut.name[0] = uint32_t(value); dut.name[1] = (value) >> 32; } while (false)
@@ -165,16 +167,11 @@ PY
 
 int main(int argc, char** argv) {
     if (argc != 2) return 2;
-    std::array<uint8_t, 0x20000> ram{};
+    BenchCpu host;
+    auto& ram = host.ram.data;
     std::ifstream image(argv[1], std::ios::binary);
     image.read(reinterpret_cast<char*>(ram.data()), ram.size());
     if (!image.eof() || image.bad() || image.gcount() == 0) return 2;
-    auto load = [&](uint32_t address) {
-        if (address > ram.size() - 8) throw std::runtime_error("invalid RAM address");
-        uint64_t value = 0;
-        for (unsigned b = 0; b < 8; ++b) value |= uint64_t(ram[address+b]) << (8*b);
-        return value;
-    };
     Dut dut;
     PORT(rst_n) = 0;
     SET64(instr_data, uint64_t(0));
@@ -183,13 +180,9 @@ int main(int argc, char** argv) {
     for (unsigned i = 0; i < 8; ++i) tick(dut);
     PORT(rst_n) = 1;
     settle(dut);
-    std::string console;
-    uint64_t commits = 0, digest = 14695981039346656037ull;
-    auto hash = [&](uint32_t word) { digest = (digest ^ word) * 1099511628211ull; };
-    const auto started = std::chrono::steady_clock::now();
-    for (unsigned cycles = 1; cycles <= 15000000; ++cycles) {
-        const uint64_t fetch = PORT(fetch) ? load(PORT(instr_addr)) : 0;
-        const uint64_t data = PORT(read_mem) ? load(PORT(data_addr)) : 0;
+    auto cycle = [](Dut& dut, BenchCpu& host, unsigned) {
+        const uint64_t fetch = PORT(fetch) ? host.load<uint64_t>(PORT(instr_addr)) : 0;
+        const uint64_t data = PORT(read_mem) ? host.load<uint64_t>(PORT(data_addr)) : 0;
         SET64(instr_data, fetch);
         SET64(data_in, data);
         const bool write = PORT(write_mem);
@@ -198,29 +191,35 @@ int main(int argc, char** argv) {
         const unsigned mask = PORT(write_mask);
         settle(dut);
         tick(dut);
-        if (PORT(retire) & 1) { ++commits; hash(PORT(pc0)); hash(PORT(insn0)); }
-        if (PORT(retire) & 2) { ++commits; hash(PORT(pc1)); hash(PORT(insn1)); }
-        if (!write) continue;
+        if (PORT(retire) & 1) { ++host.commits; host.hash(PORT(pc0)); host.hash(PORT(insn0)); }
+        if (PORT(retire) & 2) { ++host.commits; host.hash(PORT(pc1)); host.hash(PORT(insn1)); }
+        if (!write) return false;
         if (address == 0xd0580000) {
-            if (mask == 1) console.push_back(char(value));
+            if (mask == 1) host.console.push_back(char(value));
             if (mask == 15) {
-                const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count();
-                fputs(console.c_str(), stdout);
-                if (uint32_t(value) != 256 || console != "CVA6_MMUL size=32 repeats=5 macs=163840 checksum=0xe33a45c5\nPASSED\n") return 1;
-                printf("BENCH_RESULT cycles=%u commits=%llu trace=%016llx checksum=0xe33a45c5\n",
-                       cycles, (unsigned long long)commits, (unsigned long long)digest);
-                printf("BENCH_SECONDS %.9f\nBENCH_PASS\n", seconds);
-                return 0;
+                host.passed = uint32_t(value) == 256;
+                return true;
             }
         } else {
-            if (address > ram.size() - 8) return 1;
-            for (unsigned lane = 0; lane < 8; ++lane) {
-                if ((mask >> lane) & 1) ram[address+lane] = value >> (8*lane);
-            }
+            host.store(address, mask, value);
         }
-    }
-    fprintf(stderr, "timeout after %llu retirements\n", (unsigned long long)commits);
-    return 1;
+        return false;
+    };
+    auto marker = [](Dut& dut) -> std::optional<uint32_t> {
+        if (PORT(retire) & 1) return PORT(pc0);
+        if (PORT(retire) & 2) return PORT(pc1);
+        return {};
+    };
+    const auto started = std::chrono::steady_clock::now();
+    const unsigned cycles = runCycles(dut, host, 15000000, cycle, marker);
+    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now()-started).count();
+    if (!cycles) { fprintf(stderr, "timeout after %llu retirements\n", (unsigned long long)host.commits); return 1; }
+    fputs(host.console.c_str(), stdout);
+    if (!host.passed || host.console != "CVA6_MMUL size=32 repeats=5 macs=163840 checksum=0xe33a45c5\nPASSED\n") return 1;
+    printf("BENCH_RESULT cycles=%u commits=%llu trace=%016llx checksum=0xe33a45c5\n",
+           cycles, (unsigned long long)host.commits, (unsigned long long)host.digest);
+    printf("BENCH_SECONDS %.9f\nBENCH_PASS\n", seconds);
+    return 0;
 }
 EOF
     stage workload rv32_program 0 0xd0580000

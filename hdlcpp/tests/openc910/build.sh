@@ -427,7 +427,7 @@ build_model() {
 
 openc910_backends() {
     source "$SCRIPT_DIR/../benchmark-threads.sh"
-    if (($1)); then benchmark_simulators 8; else benchmark_simulators; fi
+    if (($1)); then benchmark_simulators 8; else benchmark_simulators "${BENCH_THREADS:-}" "${2:-0}"; fi
     benchmark_modes=("${benchmark_modes[0]}" hdlcpp "${benchmark_modes[@]:1}")
 }
 

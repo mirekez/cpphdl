@@ -1,6 +1,6 @@
 # Native simulation across cycle blocks
 
-The OpenTitan Ibex, SERV and Vortex benchmark runners use temporal scheduling
+The OpenTitan Ibex, VeeR EH2, SERV and Vortex benchmark runners use temporal scheduling
 by default for multi-thread native builds. The thread count is a budget,
 including the caller. A scalar graph executes each block. The timing includes
 learning, launching workers, discarded work, validation and publishing results.
@@ -39,12 +39,18 @@ contributed by workers other than the caller.
    changes in order. Buffer traces, counters and console output. Do not use
    shared mutable captures, wall-clock inputs or direct device I/O.
 
-The predictor extrapolates the last two strides for each state word.
+The predictor extrapolates the last two strides for each state word. When
+neighboring words behave like a split counter, it learns how much the high
+word advances on a carry. A previously productive marker can suggest a
+period again, but the scheduler samples fresh state before predicting.
+
 A speculative block is eligible only when its initial ports, registers,
 clock histories and mutable model memories exactly match the preceding
 block's final state, and the host validates its external inputs. A mismatch
-discards the block and all later work. The caller continues from the last
-committed state. See `benchmark-blocks.h` for RAM validation and the Vortex
+discards the block and all later work. After a small state mismatch, the
+scheduler can retry up to three times using the last committed state and
+updated strides. A host conflict or large state change ends the batch.
+See `benchmark-blocks.h` for RAM validation and the Vortex
 runner for validating outstanding responses. Memory usage grows with the
 worker count and buffered output size; prefer within-cycle scheduling for
 large memories, non-repeating workloads or irreversible host effects.
