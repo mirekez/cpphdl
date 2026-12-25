@@ -70,6 +70,7 @@ bash ./hdlcpp/setup_slang.sh
 cmake -S . -B build \
   -DCMAKE_BUILD_TYPE=Release \
   -DCPPHDL_BUILD_HDLCPP=ON \
+  -DCPPHDL_MAKE_FIRTOOL=OFF \
   -DCPPHDL_BUILD_EXAMPLES_TESTS=OFF \
   -DCPPHDL_BUILD_LIB_TESTS=OFF \
   -DCPPHDL_BUILD_TESTS=OFF \
@@ -128,6 +129,21 @@ cmake --build build-hdlcpp --config Release --target hdlcpp -j2
 
 The executable is `build-hdlcpp/hdlcpp` for Unix Makefiles or Ninja, or
 `build-hdlcpp/Release/hdlcpp` for a multi-configuration generator.
+
+### Build and test the FIRRTL frontend
+
+`CPPHDL_MAKE_FIRTOOL` defaults to `OFF`. To build the FIRRTL-to-C++HDL
+frontend and run its three C++ checks, use the LLVM and MLIR packages from
+`requirements.yaml` and run these commands from the repository root:
+
+```sh
+cmake -S . -B build -DCPPHDL_MAKE_FIRTOOL=ON -DBUILD_TESTING=ON
+cmake --build build --target firtool_emitter_support firtool_firrtl_checks -j2
+ctest --test-dir build --output-on-failure -R '^firtool_(emitter_support|external_parameters|wide_multiply)$'
+```
+
+The first build downloads the pinned CIRCT sources. See
+[firtool integration checks](firtool/README.md#integration-checks) for details.
 
 ### Fully static Linux converter
 
