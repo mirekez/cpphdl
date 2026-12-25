@@ -17,6 +17,8 @@ comparison_setup() {
   esac
   select_workload "$XIANGSHAN_WORKLOAD"
   comparison_title="XiangShan RV64 matrix workload ($workload_dimensions, raw RAM preload)"
+  if [[ $native_schedule == legacy ]]; then comparison_title+=" (legacy schedule)"; fi
+  if ((native_profile)); then comparison_title+=" (dispatch profiling enabled)"; fi
   if ((native_ctrl_chunk_size)); then
     comparison_title+=" with native ctrlBlock chunks of up to $native_ctrl_chunk_size nodes"
   fi

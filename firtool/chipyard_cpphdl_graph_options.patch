@@ -1,0 +1,12 @@
+diff --git a/scripts/build-cpphdl-rocket64-graph.sh b/scripts/build-cpphdl-rocket64-graph.sh
+--- a/scripts/build-cpphdl-rocket64-graph.sh
++++ b/scripts/build-cpphdl-rocket64-graph.sh
+@@ -51,5 +51,7 @@
+     > "$attempt/build-linker.log" 2>&1
+ fi
+-"$linker" "$partitions/link.plan" "$attempt/model.h" 2>&1 | tee "$attempt/link.log"
++read -r -a graph_options <<< "${CPPHDL_GRAPH_OPTIONS:-}"
++echo "Native graph: ${CPPHDL_OPTIMIZE_THREADS:-1} threads, ${graph_options[*]}"
++"$linker" "$partitions/link.plan" "$attempt/model.h" "${graph_options[@]}" 2>&1 | tee "$attempt/link.log"
+ cp "$partitions/runner.cpp" "$partitions/hosts.json" "$attempt/"
+ python3 - "$attempt" "$root" "$output_dir" "$cpphdl_include" <<'PY'

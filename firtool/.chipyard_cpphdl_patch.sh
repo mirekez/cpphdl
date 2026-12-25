@@ -27,6 +27,7 @@ for patch in "$chipyard_patch" "$firrtl_patch" \
     "$script_dir/chipyard_cpphdl_options.patch" \
     "$script_dir/chipyard_cpphdl_firtool_zlib.patch" \
     "$script_dir/chipyard_cpphdl_graph_runtime.patch" \
+    "$script_dir/chipyard_cpphdl_graph_options.patch" \
     "$script_dir/firrtl_cpphdl_real_params.patch"; do
   [[ -f "$patch" ]] || die "missing $patch"
 done
@@ -94,6 +95,7 @@ apply_once "$chipyard_root" "$chipyard_patch" Chipyard
 apply_once "$chipyard_root" "$script_dir/chipyard_cpphdl_options.patch" "Chipyard runtime options"
 apply_once "$chipyard_root" "$script_dir/chipyard_cpphdl_firtool_zlib.patch" "Chipyard firtool zlib linkage"
 apply_once "$chipyard_root" "$script_dir/chipyard_cpphdl_graph_runtime.patch" "Chipyard graph compiler runtime"
+apply_once "$chipyard_root" "$script_dir/chipyard_cpphdl_graph_options.patch" "Chipyard graph options"
 
 step "Reuse or fetch pinned CIRCT/firtool sources"
 if [[ ! -e "$circt_dir/.git" ]]; then

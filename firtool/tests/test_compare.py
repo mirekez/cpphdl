@@ -1,5 +1,7 @@
 """Exercise the Rocket and XiangShan comparison driver without building RTL."""
 from pathlib import Path
+import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -39,6 +41,63 @@ compare_backends "$@"
 
 
 class Compare(unittest.TestCase):
+    def test_rocket_cache_selection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            product = Path(tmp)
+            for script in ('.compare.sh', '.native-graph-common.sh'):
+                shutil.copy2(ROOT / script, product)
+            (product / '.compare-common.sh').write_text(r'''
+compare_backends() {
+  mkdir -p "$workload_dir"
+  echo fixture > "$elf"
+  local dir
+  dir=$(comparison_directory native-graph 8)
+  [[ $dir == "$build_root/threads-8/native-graph-branchless-scoped" ]]
+  mkdir -p "$dir"
+  ln -s /bin/true "$dir/cpphdl-rocket64-graph-sim"
+  echo "$dir" > "$dir/latest-success"
+  echo '__cpphdl_thread_count = 8;' > "$dir/model.h"
+  comparison_has_build native-graph 8
+  if ROCKET64_NATIVE_SCHEDULE=legacy comparison_has_build native-graph 8; then exit 1; fi
+  if ROCKET64_NATIVE_PROFILE=1 comparison_has_build native-graph 8; then exit 1; fi
+  if CPPHDL_BALANCE_LANES=1 comparison_has_build native-graph 8; then exit 1; fi
+  echo '__cpphdl_thread_count = 4;' > "$dir/model.h"
+  if comparison_has_build native-graph 8; then exit 1; fi
+}
+''')
+            subprocess.run(['bash', product / '.compare.sh'], env=dict(PATH=os.environ['PATH']),
+                           check=True, timeout=10)
+
+    def test_xiangshan_native_schedule(self):
+        common = ROOT / 'tests/XiangShan/.XiangShan-common.sh'
+
+        def config(threads, **overrides):
+            output = subprocess.check_output(
+                ['bash', '-euc', 'source "$1"; backend_directory native-graph; '
+                 'printf "%s\\n" "${native_schedule_options[*]}"', 'test', common],
+                env=dict(PATH=os.environ['PATH'], XIANGSHAN_THREADS=str(threads), **overrides),
+                text=True)
+            directory, options = output.splitlines()
+            return Path(directory).relative_to(common.parent / 'build/o2').as_posix(), options.split()
+
+        branchless = ['--branchless-chunk-deltas']
+        self.assertEqual(config(1), ('native-graph-branchless', branchless))
+        self.assertEqual(config(4), ('threads-4/native-graph-branchless-compact',
+                                     branchless + ['--compact-lanes', '--scope-tasks']))
+        for threads in (8, 16):
+            root = f'threads-{threads}/native-graph-'
+            schedule = branchless + ['--scope-tasks', '--no-host-overlap']
+            self.assertEqual(config(threads), (root + 'branchless-scoped', schedule))
+            self.assertEqual(config(threads, XIANGSHAN_NATIVE_PROFILE='1'),
+                             (root + 'branchless-scoped-profile', schedule))
+            self.assertEqual(config(threads, CPPHDL_BALANCE_LANES='1'),
+                             (root + 'branchless-scoped-balanced', schedule))
+            self.assertEqual(config(threads, XIANGSHAN_NATIVE_SCHEDULE='legacy'),
+                             (root + 'optimized', []))
+            self.assertEqual(config(threads, XIANGSHAN_NATIVE_MEMOIZE_DELTAS='0')[1], [])
+            self.assertEqual(config(threads, XIANGSHAN_NATIVE_CTRL_CHUNK_SIZE='128'),
+                             (root + 'ctrl-128', []))
+
     def compare(self, scenario, *args):
         with tempfile.TemporaryDirectory() as tmp:
             result = subprocess.run(['bash', '-c', DRIVER, 'test', str(ROOT), tmp, scenario, *args],

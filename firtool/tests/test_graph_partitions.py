@@ -276,7 +276,16 @@ assert '__cpphdl_host_overlap' not in (work / 'host-model.h').read_text()
 print(run([args.cxx, '-pthread', '-std=c++23', '-O2', '-I' + str(root.parent / 'include'),
            '-I' + str(source), '-I' + str(work), work / 'host-check.cpp', '-o', work / 'balanced-host-check']))
 print(run([work / 'balanced-host-check']))
-print('partitioned graph: explicit compact schedule and balanced host snapshots PASS')
+print(run([linker, partitions / 'link.plan', work / 'host-model.h', '2', '3',
+           '--owned-memories', '--branchless-chunk-deltas', '--scope-tasks', '--no-host-overlap']))
+scoped_model = (work / 'host-model.h').read_text()
+assert '__cpphdl_host_overlap' not in scoped_model
+assert '__cpphdl_thread_count = 3;' in scoped_model
+assert '__cpphdl_dispatch_policy' in scoped_model
+print(run([args.cxx, '-pthread', '-std=c++23', '-O2', '-I' + str(root.parent / 'include'),
+           '-I' + str(source), '-I' + str(work), work / 'host-check.cpp', '-o', work / 'scoped-host-check']))
+print(run([work / 'scoped-host-check']))
+print('partitioned graph: overlapping, balanced and scoped host snapshots PASS')
 
 # A combinational external result must be available to the graph on the same
 # edge. A counter fed through the host detects an accidental extra cycle.
@@ -344,7 +353,15 @@ inline uint32_t exitCode() {
 print(run(['python3', root / 'graph_partitions.py', '--source', source, '--output', partitions,
            '--top', 'TestHarness', '--combinational-host', 'CombHost',
            '--cpphdl', args.cpphdl, '--include', root.parent / 'include']))
-print(run([linker, partitions / 'link.plan', work / 'model.h', '2']))
+rocket_options = run(['bash', '-euc', 'source "$1"; rocket_native_config "$2"; '
+                      'printf "%s\\n" "${rocket_graph_options[@]}"', 'test',
+                      root / '.native-graph-common.sh', str(args.threads)],
+                     {'ROCKET64_NATIVE_SCHEDULE': 'auto'}).splitlines()
+print(run([linker, partitions / 'link.plan', work / 'model.h', '2', *rocket_options]))
+rocket_model = (work / 'model.h').read_text()
+assert '__cpphdl_owned_memories = true' in rocket_model
+assert '__cpphdl_write_tracking = true' in rocket_model
+assert '__cpphdl_host_overlap' not in rocket_model
 print(run([args.cxx, '-std=c++23', '-O2', '-I' + str(root.parent / 'include'),
            '-I' + str(source), '-I' + str(work), partitions / 'runner.cpp',
            '-o', work / 'comb-check']))

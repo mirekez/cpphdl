@@ -18,7 +18,7 @@ int main(int argc, char** argv) {
         std::cerr << "usage: cpphdl-graph-link plan model.h [chunk-size [threads [split-chunks]]] "
                      "[--memoize-deltas|--no-memoize-deltas] [--owned-memories] "
                      "[--scope-chunk-size=scope:size] [--branchless-chunk-deltas] "
-                     "[--compact-lanes] [--scope-tasks]\n";
+                     "[--compact-lanes] [--scope-tasks] [--no-host-overlap]\n";
         return 2;
     }
     try {
@@ -27,6 +27,7 @@ int main(int argc, char** argv) {
         bool branchlessChunkDeltas = false;
         bool compactLanes = false;
         bool scopeTasks = false;
+        bool allowHostOverlap = true;
         std::vector<ScopeAttribute> chunkSizes;
         constexpr std::string_view scopeChunkOption = "--scope-chunk-size=";
         for (int i = positional; i < argc; ++i) {
@@ -37,6 +38,7 @@ int main(int argc, char** argv) {
             else if (option == "--branchless-chunk-deltas") branchlessChunkDeltas = true;
             else if (option == "--compact-lanes") compactLanes = true;
             else if (option == "--scope-tasks") scopeTasks = true;
+            else if (option == "--no-host-overlap") allowHostOverlap = false;
             else if (option.starts_with(scopeChunkOption)) {
                 const auto value = option.substr(scopeChunkOption.size());
                 const auto separator = value.rfind(':');
@@ -197,8 +199,8 @@ int main(int argc, char** argv) {
         // remain for register cones. Keep the existing one/two-thread schedules.
         // Distributed sinks must finish before host callbacks: otherwise all
         // observable cones are pinned to one caller regardless of CPU count.
-        graph.emitNative(argv[2], chunkSize, threads, memoizeDeltas, splitChunks,
-                         hosts != 0 && threads >= 3 && !balanceLanes && !compactLanes, balanceLanes);
+        const bool hostOverlap = allowHostOverlap && hosts != 0 && threads >= 3 && !balanceLanes && !compactLanes;
+        graph.emitNative(argv[2], chunkSize, threads, memoizeDeltas, splitChunks, hostOverlap, balanceLanes);
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "graph link: " << error.what() << '\n'; return 1;

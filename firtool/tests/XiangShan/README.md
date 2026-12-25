@@ -90,15 +90,49 @@ Both runners preload the same raw image into 128 MiB of simulated RAM before
 reset. They boot through the same flash trampoline. The C++HDL runtime
 implements the simulator's flash, memory, UART, and trap interfaces.
 
-The standard one- and four-thread native graph builds use branchless updates
-to mark downstream chunks dirty. The four-thread build combines repeated
-invalidations of the same consumer and groups related register and memory
-transactions by hierarchy to reuse their shared combinational logic. The
-caller evaluates graph logic alongside the three worker threads and runs
-the host callbacks after the graph commits.
-The binaries live in `build/o2/native-graph-branchless` and
-`build/o2/threads-4/native-graph-branchless-compact`, respectively. Both builds
-reuse the model partitions in `build/o2/native-graph/partitions`.
+## Native graph scheduling
+
+Standard memoized builds use branchless updates to mark downstream chunks
+dirty. At 4, 8 and 16 threads the default schedule groups related register
+and RAM transactions by hierarchy. The caller evaluates logic alongside the
+workers and runs the host callbacks after commit, using the published
+pre-edge outputs. Overlapping callbacks with worker execution would pin all
+output and RAM operations to the caller and disable adaptive dispatch.
+
+The 1- and 4-thread builds retain their original `native-graph-branchless`
+and `threads-4/native-graph-branchless-compact` directories under `build/o2`.
+The 8- and 16-thread builds use `threads-N/native-graph-branchless-scoped`.
+Unlike compact placement, this schedule retries underfilled lane assignments
+before emitting code. All variants reuse `build/o2/native-graph/partitions`.
+The builder checks the actual worker count. `CPPHDL_BALANCE_LANES=1` selects
+the alternate load-balancing heuristic.
+
+For an A/B comparison, the previous 8- and 16-thread builds remain available
+with `XIANGSHAN_NATIVE_SCHEDULE=legacy` (the old `native-graph-optimized`
+directories). Use the same workload, CPU allocation and spin settings:
+
+```sh
+XIANGSHAN_NATIVE_SCHEDULE=legacy ./.compare.sh --runs 3
+./.compare.sh --runs 3
+```
+
+For a diagnostic run, build just one instrumented thread count. This uses
+a separate `-profile` directory. The compiler logs show estimated lane weights;
+the run log records sampled dispatch, join and per-lane elapsed times.
+Keep profiling off for benchmark comparisons.
+
+```sh
+XIANGSHAN_THREADS=8 XIANGSHAN_NATIVE_PROFILE=1 ./.build_XiangShan_cpphdl-native-graph.sh
+XIANGSHAN_THREADS=8 XIANGSHAN_NATIVE_PROFILE=1 XIANGSHAN_WORKLOAD=full \
+  ./.run_XiangShan_cpphdl-native-graph.sh
+grep '^cpphdl_dispatch_' build/logs/native-graph.log
+```
+
+The native runner shortens the spin wait to 64 iterations when simulation
+threads exceed the CPU count reported by `nproc`. Otherwise the runtime
+default applies. Explicit `CPPHDL_NATIVE_SPIN` or `CPPHDL_NATIVE_SPIN_LIMIT`
+settings take precedence. The wall timeout and cycle limit do not select
+or disable optimizations.
 
 Set `XIANGSHAN_NATIVE_CTRL_CHUNK_SIZE=128` when building or comparing to
 test finer dirty tracking in chunks dominated by the out-of-order backend's

@@ -28,6 +28,10 @@ case "$backend" in
     ;;
   *)
     export CPPHDL_MAX_CYCLES="$cycles"
+    if [[ $backend == native-graph ]]; then
+      source "$firtool_root/.native-graph-common.sh"
+      native_graph_spin "$native_graph_threads"
+    fi
     args=("$image")
     ;;
 esac

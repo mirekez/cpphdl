@@ -49,7 +49,18 @@ models for UART, TSI and DRAM. Individual build scripts do not run tests.
 - `CPPHDL_BUILD_JOBS`, `CPPHDL_FIRTOOL_JOBS`, `CPPHDL_GRAPH_JOBS`: C++ compilation,
   exporter compilation, and graph-extraction jobs, respectively. Defaults are 1.
 - `CPPHDL_OPTIMIZE_THREADS`: native-graph execution threads, including the caller;
-  selected at build time, default 1. Three or more threads enable host-work overlap.
+  selected at build time, default 1.
+- `ROCKET64_NATIVE_SCHEDULE=auto` (default): memoize deltas, track writes to
+  graph-owned memory and use branchless invalidation. Parallel builds group
+  transactions by hierarchy and distribute output and RAM work across lanes.
+  Host callbacks consume the published snapshot after graph commit. Set
+  `ROCKET64_NATIVE_SCHEDULE=legacy` to compare the previous linker defaults.
+- `ROCKET64_NATIVE_PROFILE=1`: compile dispatch and per-lane timing diagnostics
+  into the native simulator. Look for `cpphdl_dispatch_` lines in the run log.
+  Leave profiling off for performance measurements.
+- When the compiled worker count exceeds `nproc`, the native runner limits
+  spinning to 64 iterations unless `CPPHDL_NATIVE_SPIN` or
+  `CPPHDL_NATIVE_SPIN_LIMIT` is set.
 - `CPPHDL_REGENERATE=0`: reuse exported C++HDL;
   `CPPHDL_REOPTIMIZE_COMBS=0`: also reuse an optimized comb schedule.
 - `CPPHDL_CONFIG`: configuration for C++HDL backends, default `RocketConfig`.
@@ -80,6 +91,12 @@ simulated RAM on both backends. Use `--runs 3` for medians or `--rebuild` to inv
 the build scripts again. The summary and per-run logs are under
 `benchmarks/rocket64/compare.*`.
 
+The comparison keeps separate native caches for the default, legacy, balanced
+(`CPPHDL_BALANCE_LANES=1`) and profiled builds. Previously cached native
+simulators are used only with the legacy schedule. The standalone build and
+run scripts continue to use the most recent successful build in their runtime
+directory.
+
 Each thread count gets one row with Verilator and native graph compile and
 run times in seconds. Compile time measures the entire backend build command,
 including any generation, workload preparation and linking it performs.
@@ -98,7 +115,8 @@ The workload was the same `rocket64-mmul.riscv` ELF: **16x16 integer matrix
 multiplication, eight rounds**. Both flows used ELF preload and the default
 `mm_magic_t` memory model, without DRAMSim timing or waveform tracing. Verilator
 5.022 used GCC 13.2 at `-O3`; native graph used Clang 21.1.3 at `-O2`, with the
-default lane policy. Thread counts below are execution threads, not build jobs.
+then-default (now legacy) lane policy. Thread counts below are execution threads,
+not build jobs.
 
 | Backend | Threads | Clean C++ Compile/Link | Run Median |
 | --- | ---: | ---: | ---: |

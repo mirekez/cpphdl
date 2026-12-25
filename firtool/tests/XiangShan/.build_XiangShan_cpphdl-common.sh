@@ -38,12 +38,7 @@ case "$mode" in
       1) graph_options=(--memoize-deltas --owned-memories) ;;
       *) die "XIANGSHAN_NATIVE_MEMOIZE_DELTAS must be 0 or 1" ;;
     esac
-    if [[ -n $native_graph_variant ]]; then
-      graph_options+=(--branchless-chunk-deltas)
-    fi
-    if [[ $native_graph_variant == branchless-compact ]]; then
-      graph_options+=(--compact-lanes --scope-tasks)
-    fi
+    graph_options+=("${native_schedule_options[@]}")
     if ((native_ctrl_chunk_size)); then
       [[ ${XIANGSHAN_NATIVE_MEMOIZE_DELTAS:-1} == 1 ]] ||
         die "XIANGSHAN_NATIVE_CTRL_CHUNK_SIZE requires delta memoization"
@@ -74,6 +69,7 @@ case "$mode" in
     fi
     # Bound each translation unit of the full-chip model independently.
     rm -f -- "$sources"/model.part.*.cpp
+    printf 'Native graph: %s threads, %s (profile=%s)\n' "$threads" "${graph_options[*]}" "$native_profile"
     "$linker" "$partitions/link.plan" "$sources/model.h" 512 "$threads" 16 "${graph_options[@]}"
     if [[ $threads != 1 ]]; then
       grep -Fq "__cpphdl_thread_count = $threads;" "$sources/model.h" ||
@@ -101,7 +97,7 @@ printf '\n==> Compile the %s XiangShan simulator with %s -O2\n' "$mode" "$cxx"
 cmake -S "$test_root/runtime" -B "$mode_root" -DCMAKE_BUILD_TYPE=Release \
   "${generator[@]}" -DCMAKE_CXX_COMPILER="$cxx" \
   -DBACKEND="$mode" -DGENERATED_DIR="$generated" -DBACKEND_SOURCE_DIR="$sources" \
-  -DCPPHDL_INCLUDE_DIR="$cpphdl_include"
+  -DCPPHDL_INCLUDE_DIR="$cpphdl_include" -DXIANGSHAN_NATIVE_PROFILE="$native_profile"
 cmake --build "$mode_root" --target cpphdl-XiangShan-sim --parallel "$build_jobs" \
   "${build_options[@]}" \
   2>&1 | tee "$mode_root/compile.log"

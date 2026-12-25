@@ -29,18 +29,36 @@ if [[ ! $native_ctrl_chunk_size =~ ^(0|[1-9][0-9]{0,2})$ ]] || ((native_ctrl_chu
   die "XIANGSHAN_NATIVE_CTRL_CHUNK_SIZE must be between 0 and 512"
 fi
 native_graph_threads=${XIANGSHAN_THREADS:-${CPPHDL_OPTIMIZE_THREADS:-1}}
+if [[ ! $native_graph_threads =~ ^[1-9][0-9]{0,2}$ ]] || ((native_graph_threads > 256)); then
+  die "CPPHDL_OPTIMIZE_THREADS must be between 1 and 256"
+fi
+native_profile=${XIANGSHAN_NATIVE_PROFILE:-0}
+[[ $native_profile == 0 || $native_profile == 1 ]] || die "XIANGSHAN_NATIVE_PROFILE must be 0 or 1"
+native_schedule=${XIANGSHAN_NATIVE_SCHEDULE:-auto}
+[[ $native_schedule == auto || $native_schedule == legacy ]] || die "XIANGSHAN_NATIVE_SCHEDULE must be auto or legacy"
 native_graph_variant=
+native_schedule_options=()
 if [[ ${XIANGSHAN_NATIVE_MEMOIZE_DELTAS:-1} == 1 && $native_ctrl_chunk_size == 0 ]]; then
-  case "$native_graph_threads" in
-    1) native_graph_variant=branchless ;;
-    4)
-      if [[ ${CPPHDL_BALANCE_LANES:-0} == 1 ]]; then
-        native_graph_variant=branchless-balanced
-      else
-        native_graph_variant=branchless-compact
-      fi
-      ;;
-  esac
+  if ((native_graph_threads == 1)); then
+    native_graph_variant=branchless
+    native_schedule_options=(--branchless-chunk-deltas)
+  elif ((native_graph_threads == 4)); then
+    native_schedule_options=(--branchless-chunk-deltas)
+    if [[ ${CPPHDL_BALANCE_LANES:-0} == 1 ]]; then
+      native_graph_variant=branchless-balanced
+    else
+      native_graph_variant=branchless-compact
+      native_schedule_options+=(--compact-lanes --scope-tasks)
+    fi
+  elif [[ $native_schedule == auto ]]; then
+    # Distribute RAM and port cones without allowing compact placement to
+    # silently drop workers from a requested thread-count comparison.
+    native_graph_variant=branchless-scoped
+    native_schedule_options=(--branchless-chunk-deltas --scope-tasks --no-host-overlap)
+    if [[ ${CPPHDL_BALANCE_LANES:-0} == 1 ]]; then
+      native_graph_variant+=-balanced
+    fi
+  fi
 fi
 
 need() {
@@ -81,19 +99,21 @@ select_workload() {
 }
 
 backend_directory() {
-  if [[ $1 == native-graph && $native_ctrl_chunk_size != 0 ]]; then
-    printf '%s\n' "$optimized_root/native-graph-ctrl-$native_ctrl_chunk_size"
-  elif [[ $1 == native-graph && -n $native_graph_variant ]]; then
-    local native_root="$build_root/o2"
-    if [[ $native_graph_threads == 4 ]]; then
-      native_root+="/threads-4"
-    fi
-    printf '%s\n' "$native_root/native-graph-$native_graph_variant"
-  elif [[ $1 == native-graph && $sim_threads != 1 ]]; then
-    printf '%s\n' "$optimized_root/native-graph-optimized"
-  else
+  if [[ $1 != native-graph ]]; then
     printf '%s\n' "$optimized_root/$1"
+    return
   fi
+  local root="$build_root/o2" name=native-graph
+  if ((native_graph_threads > 1)); then root+="/threads-$native_graph_threads"; fi
+  if ((native_ctrl_chunk_size)); then
+    name+="-ctrl-$native_ctrl_chunk_size"
+  elif [[ -n $native_graph_variant ]]; then
+    name+="-$native_graph_variant"
+  elif ((native_graph_threads > 1)); then
+    name+=-optimized
+  fi
+  if ((native_profile)); then name+=-profile; fi
+  printf '%s\n' "$root/$name"
 }
 
 simulator_path() {

@@ -52,6 +52,13 @@ fi
 }
 
 mkdir -p "$(dirname "$log")"
+if [[ $backend == native-graph ]]; then
+  source "$product_root/.native-graph-common.sh"
+  # Direct runs need not repeat the build-time CPPHDL_OPTIMIZE_THREADS.
+  if threads=$(native_graph_threads "$build_dir"); then
+    native_graph_spin "$threads"
+  fi
+fi
 wall_timeout=${CPPHDL_TIMEOUT:-3600s}
 max_cycles=${CPPHDL_MAX_CYCLES:-100000000}
 

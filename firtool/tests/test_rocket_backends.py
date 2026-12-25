@@ -63,6 +63,7 @@ class Backends(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             shutil.copy2(ROOT / '.run_rocket64_cpphdl.sh', base / 'run.sh')
+            shutil.copy2(ROOT / '.native-graph-common.sh', base)
             elf = base / 'matrix.elf'
             elf.write_text('fixture')
             checkout = base / 'chipyard'
@@ -100,6 +101,7 @@ class Backends(unittest.TestCase):
             product.mkdir()
             for path in ROOT.glob('.build_rocket64_cpphdl*.sh'):
                 shutil.copy2(path, product / path.name)
+            shutil.copy2(ROOT / '.native-graph-common.sh', product)
             (base / 'include').mkdir()
             (base / 'include/cpphdl.h').touch()
             checkout = base / 'existing chipyard'
@@ -124,6 +126,21 @@ class Backends(unittest.TestCase):
                                             env=env, text=True, capture_output=True)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(json.loads(result.stdout), [backend, '-O2', ['test.elf']])
+            build.write_text('#!/bin/bash\nprintf "%s\\n" "$CPPHDL_GRAPH_OPTIONS" "$CPPHDL_EXTRA_DEFINITIONS"\n')
+            for threads in (1, 4, 8, 16):
+                options = ['--memoize-deltas', '--owned-memories', '--branchless-chunk-deltas']
+                if threads > 1:
+                    options.extend(['--scope-tasks', '--no-host-overlap'])
+                env = dict(PATH=os.environ['PATH'], CPPHDL_TOOL='/bin/true',
+                           CPPHDL_OPTIMIZE_THREADS=str(threads), CPPHDL_EXTRA_DEFINITIONS='KEEP_ME')
+                for schedule, profile in [('auto', '0'), ('auto', '1'), ('legacy', '0')]:
+                    lines = subprocess.check_output(
+                        [product / '.build_rocket64_cpphdl-native-graph.sh'],
+                        env=dict(env, ROCKET64_NATIVE_SCHEDULE=schedule, ROCKET64_NATIVE_PROFILE=profile),
+                        text=True, timeout=10).splitlines()
+                    self.assertEqual(lines[0].split(), options if schedule == 'auto' else [])
+                    self.assertEqual(lines[1], 'KEEP_ME' + (' CPPHDL_NATIVE_DISPATCH_PROFILE'
+                                                          if profile == '1' else ''))
             (checkout / 'drift').write_text('changed revision\n')
             commit(checkout)
             for suffix in ('', '-optimize-combs', '-native-graph'):

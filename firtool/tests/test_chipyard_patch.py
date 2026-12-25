@@ -42,6 +42,7 @@ class ChipyardPatchTest(unittest.TestCase):
                  '--- /dev/null\n+++ b/created\n@@ -0,0 +1 @@\n+created\n')
         for name in ('chipyard_cpphdl.patch', 'chipyard_cpphdl_options.patch',
                      'chipyard_cpphdl_firtool_zlib.patch', 'chipyard_cpphdl_graph_runtime.patch',
+                     'chipyard_cpphdl_graph_options.patch',
                      'firrtl_cpphdl.patch', 'firrtl_cpphdl_real_params.patch'):
             (product / name).write_text(patch)
         configure_product(product, checkout)
@@ -218,6 +219,10 @@ class ChipyardPatchTest(unittest.TestCase):
         self.git(repo, 'apply', '--reverse', '--check', ROOT / 'chipyard_cpphdl_options.patch')
         graph_runtime = ROOT / 'chipyard_cpphdl_graph_runtime.patch'
         self.git(repo, 'apply', graph_runtime)
+        graph_options = ROOT / 'chipyard_cpphdl_graph_options.patch'
+        self.git(repo, 'apply', graph_options)
+        self.assertIn('"${graph_options[@]}"', (repo / paths[1]).read_text())
+        self.git(repo, 'apply', '--reverse', '--check', graph_options)
         subprocess.run(['bash', '-n', str(repo / paths[1])], check=True)
         self.git(repo, 'apply', '--reverse', '--check', ROOT / 'chipyard_cpphdl_options.patch')
         self.git(repo, 'apply', '--reverse', '--check', graph_runtime)
