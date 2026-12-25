@@ -155,9 +155,11 @@ against cached artifacts.
 
 ## Integration Checks
 
-From the repository root, run the focused build/patch/exporter regressions:
+From the repository root, run the exporter and graph partition regressions.
+The external parameter and wide multiply tests are registered only when
+CMake finds `firtool-cpphdl`.
 
 ```sh
 ctest --test-dir build --output-on-failure \
-  -R '^firtool_(versions|reuse_chipyard|build_all|chipyard_patch|rocket_backends|emitter_support)$'
+  -R '^(firtool_(emitter_support|external_parameters|wide_multiply)|cpp_graph_firtool_(partitions|partition_threads))$'
 ```
