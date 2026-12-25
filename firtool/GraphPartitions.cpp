@@ -7,6 +7,7 @@
 #include "llvm/Support/SHA256.h"
 #include <algorithm>
 #include <atomic>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <future>
@@ -16,6 +17,7 @@
 #include <regex>
 #include <set>
 #include <sstream>
+#include <string_view>
 #include <syncstream>
 
 namespace fs = std::filesystem;
@@ -201,6 +203,38 @@ std::vector<Host> plan(const Catalog &catalog, const fs::path &output) {
     return hosts;
 }
 
+// The stock Chipyard runtime leaves plusarg readers at their initial value
+// and implements each digital pad as a one-bit enabled transfer.
+bool rocketHost(const Host &h, std::ostream &init, std::ostream &afterStep) {
+    const auto &name = h.module.name;
+    const auto &ports = h.module.ports;
+    auto id = h.id();
+    auto field = "graph." + id + "_";
+    static const std::regex reader("plusarg_reader(_[0-9]+)?");
+    if (ports.size() == 1 && !ports[0].input() && ports[0].name == "out" && std::regex_match(name, reader)) {
+        init << name << " " << id << ";\n" << id << "._assign();\n"
+             << "pack(" << field << "out, " << id << ".out());\n";
+        return true;
+    }
+    bool input = name == "GenericDigitalInIOCell";
+    if (!input && name != "GenericDigitalOutIOCell")
+        return false;
+    auto port = [&](const char *key, bool isInput) {
+        return std::any_of(ports.begin(), ports.end(), [&](const Port &p) {
+            return p.name == key && p.width == "1" && p.input() == isInput;
+        });
+    };
+    auto data = input ? "pad" : "o";
+    auto enable = input ? "ie" : "oe";
+    auto result = input ? "i" : "pad";
+    if (ports.size() != 3 || !port(data, true) || !port(enable, true) || !port(result, false))
+        return false;
+    // Don't change graph inputs while overlapping workers may still read them.
+    afterStep << "if(graph.host_control_" << h.index << "_enable[0]) " << field << result
+              << "[0] = " << field << enable << "[0] & " << field << data << "[0];\n";
+    return true;
+}
+
 void runner(const std::vector<Host> &hosts, const fs::path &output) {
     std::set<std::string> types, comb(combinational.begin(), combinational.end());
     for (const auto &h : hosts)
@@ -210,7 +244,11 @@ void runner(const std::vector<Host> &hosts, const fs::path &output) {
     if (!unknown.empty())
         throw std::runtime_error("unknown combinational host type(s): " + llvm::join(unknown, ", "));
 
-    std::ostringstream out, pack, unpack, combInputs, evaluate, tick;
+    const char *fast = std::getenv("CPPHDL_ROCKET64_FAST_HOSTS");
+    bool rocket = fast && std::string_view(fast) == "1" && comb.empty();
+    std::ostringstream out, pack, unpack, combInputs, evaluate, tick, afterStep;
+    if (rocket)
+        out << "// CPPHDL_ROCKET64_FAST_HOSTS\n";
     out << R"cpp(#include "model.h"
 #include "cpphdl_runtime.h"
 #include "cpphdl_support.h"
@@ -239,6 +277,8 @@ firtool_cpphdl_runtime::configure(arguments.size(),arguments.data());
 auto allocation = std::make_unique<cpphdl_native::Model>(); auto& graph = *allocation;
 )cpp";
     for (const auto &h : hosts) {
+        if (rocket && rocketHost(h, out, afterStep))
+            continue;
         auto id = h.id();
         bool settle = comb.contains(h.module.name);
         out << h.module.name << " " << id << ";\n";
@@ -290,7 +330,7 @@ if(!settled) throw std::runtime_error("combinational host boundary did not settl
 )cpp";
     // Sample all host inputs from one pre-commit snapshot before ticking any host.
     out << pack.str() << "graph.evaluate_with_host([&] {\n" << unpack.str() << tick.str()
-        << "});\n" << R"cpp(if(progress && (cycle+1)%progress==0) std::fprintf(stderr,"[CPPHDL graph] cycle %llu\n",(unsigned long long)(cycle+1));
+        << "});\n" << afterStep.str() << R"cpp(if(progress && (cycle+1)%progress==0) std::fprintf(stderr,"[CPPHDL graph] cycle %llu\n",(unsigned long long)(cycle+1));
 if(uint32_t exit=firtool_cpphdl_runtime::exitCode()) {
 std::fprintf(stderr,"Native graph simulation finished after %llu cycles (code %u)\n",(unsigned long long)(cycle+1),exit>>1);
 return exit>>1; }

@@ -91,6 +91,22 @@ simulated RAM on both backends. Use `--runs 3` for medians or `--rebuild` to inv
 the build scripts again. The summary and per-run logs are under
 `benchmarks/rocket64/compare.*`.
 
+After updating, rebuild the partition generator before running the comparison:
+
+```sh
+# From the repository root
+cmake --build build --target cpphdl-graph-partitions
+firtool/.compare.sh --16_threads
+```
+
+For the stock Rocket runtime the comparison samples constant plusarg readers
+once and updates one-bit digital pads directly after each graph step. It keeps
+the host enable checks and the original one-cycle delay. Use
+`ROCKET64_FAST_HOSTS=0 firtool/.compare.sh --16_threads` for the original
+callback path, including when using locally modified Chipyard host models.
+Extra host sources, include directories or combinational hosts automatically
+disable this optimization. The two paths use separate native build directories.
+
 The comparison keeps separate native caches for the default, legacy, balanced
 (`CPPHDL_BALANCE_LANES=1`) and profiled builds. Previously cached native
 simulators are used only with the legacy schedule. The standalone build and
@@ -103,7 +119,10 @@ including any generation, workload preparation and linking it performs.
 `cached` means the build was skipped. Use `./.compare.sh --rebuild` to time
 both builders; they can still reuse intermediate files. Speedup is the
 Verilator median run time divided by the native graph median run time at
-the same thread count, excluding build time.
+the same thread count, excluding build time. To measure native scaling instead,
+divide the native 1-thread time by the native time at each thread count.
+Use `ROCKET64_NATIVE_PROFILE=1` to inspect dispatch timing in the native logs.
+For scaling measurements, avoid requesting more threads than available CPUs.
 
 ## Current Measurements
 
