@@ -339,9 +339,6 @@ if(Python3_Interpreter_FOUND)
         "${CMAKE_CURRENT_SOURCE_DIR}/../firtool/tests/test_graph_partitions.py"
         --cpphdl "$<TARGET_FILE:${CPPHDL_TEST_TARGET}>" --cxx "${CPPHDL_TEST_CXX}" --threads 3)
     set_tests_properties(cpp_graph_firtool_partition_threads PROPERTIES TIMEOUT 240)
-    add_test(NAME firtool_emitter_support COMMAND "${Python3_EXECUTABLE}"
-        "${CMAKE_CURRENT_SOURCE_DIR}/../firtool/tests/test_emitter.py" --cxx "${CPPHDL_TEST_CXX}")
-    set_tests_properties(firtool_emitter_support PROPERTIES TIMEOUT 180)
     find_program(FIRTOOL_CPPHDL NAMES firtool-cpphdl)
     if(FIRTOOL_CPPHDL)
         foreach(case external_parameters wide_multiply)

@@ -155,9 +155,26 @@ against cached artifacts.
 
 ## Integration Checks
 
-From the repository root, run the exporter and graph partition regressions.
-The external parameter and wide multiply tests are registered only when
-CMake finds `firtool-cpphdl`.
+`CPPHDL_MAKE_FIRTOOL` defaults to `OFF`. Enable it to build the C++ emitter
+regression directly from `firrtl_cpphdl.patch`. Use the LLVM and MLIR 21.1.3
+packages in `requirements.yaml`. The first build downloads a pinned CIRCT
+source archive and builds the required dialects against the same LLVM as
+C++HDL. It does not use the prebuilt Chipyard SDK or require an emitter binary.
+
+```sh
+cmake -S . -B build -DCPPHDL_MAKE_FIRTOOL=ON
+cmake --build build --target firtool_emitter_support -j4
+ctest --test-dir build --output-on-failure -R '^firtool_emitter_support$'
+```
+
+This test requires `BUILD_TESTING=ON` (the default) and runs independently of
+`CPPHDL_BUILD_TESTS` and Python discovery. It exports MLIR to single-file and
+split C++HDL, compiles and runs both layouts, and checks diagnostics for
+conflicting and unbound external parameters.
+
+To include the graph partition tests, enable `CPPHDL_BUILD_TESTS` and build
+the project. The separate external parameter and wide multiply tests are
+registered only when CMake finds `firtool-cpphdl`.
 
 ```sh
 ctest --test-dir build --output-on-failure \
