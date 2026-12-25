@@ -331,26 +331,6 @@ if(Python3_Interpreter_FOUND)
     # cases. Keep the per-command timeout while allowing the full sequence.
     set_tests_properties(cpp_graph_owned_hierarchy PROPERTIES TIMEOUT 600
         ENVIRONMENT "PYTHONUNBUFFERED=1")
-    add_test(NAME cpp_graph_firtool_partitions COMMAND "${Python3_EXECUTABLE}"
-        "${CMAKE_CURRENT_SOURCE_DIR}/../firtool/tests/test_graph_partitions.py"
-        --cpphdl "$<TARGET_FILE:${CPPHDL_TEST_TARGET}>" --cxx "${CPPHDL_TEST_CXX}")
-    set_tests_properties(cpp_graph_firtool_partitions PROPERTIES TIMEOUT 240)
-    add_test(NAME cpp_graph_firtool_partition_threads COMMAND "${Python3_EXECUTABLE}"
-        "${CMAKE_CURRENT_SOURCE_DIR}/../firtool/tests/test_graph_partitions.py"
-        --cpphdl "$<TARGET_FILE:${CPPHDL_TEST_TARGET}>" --cxx "${CPPHDL_TEST_CXX}" --threads 3)
-    set_tests_properties(cpp_graph_firtool_partition_threads PROPERTIES TIMEOUT 240)
-    find_program(FIRTOOL_CPPHDL NAMES firtool-cpphdl)
-    if(FIRTOOL_CPPHDL)
-        foreach(case external_parameters wide_multiply)
-            set(firtool_args --firtool "${FIRTOOL_CPPHDL}" --cxx "${CPPHDL_TEST_CXX}")
-            if(case STREQUAL "wide_multiply")
-                list(APPEND firtool_args --cpphdl "$<TARGET_FILE:${CPPHDL_TEST_TARGET}>")
-            endif()
-            add_test(NAME firtool_${case} COMMAND "${Python3_EXECUTABLE}"
-                "${CMAKE_SOURCE_DIR}/firtool/tests/test_${case}.py" ${firtool_args})
-            set_tests_properties(firtool_${case} PROPERTIES TIMEOUT 180 LABELS "firtool;rtl")
-        endforeach()
-    endif()
     add_test(NAME cpp_graph_wide_shift COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/graph/WideShiftChecks.py"
         --cxx "${CPPHDL_TEST_CXX}")

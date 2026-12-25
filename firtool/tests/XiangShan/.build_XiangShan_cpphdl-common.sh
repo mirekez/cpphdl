@@ -52,7 +52,9 @@ case "$mode" in
       if [[ $stack != unlimited ]] && (( stack < 32768 )); then
         ulimit -S -s 32768 2>/dev/null || ulimit -S -s "$(ulimit -H -s)"
       fi
-      python3 "$firtool_root/graph_partitions.py" --top SimTop \
+      partition_tool=${CPPHDL_GRAPH_PARTITION_TOOL:-"$(dirname "$cpphdl_tool")/cpphdl-graph-partitions"}
+      [[ -x "$partition_tool" ]] || die "missing graph partitioner: $partition_tool"
+      "$partition_tool" --top SimTop \
         --source "$generated" --output "$partitions" --cpphdl "$cpphdl_tool" \
         --include "$cpphdl_include" --jobs "$jobs"
     ) 2>&1 | tee "$mode_root/partitions.log"

@@ -427,7 +427,7 @@ representation. The narrow-bit regression also checks a 65-bit two-word mask.
 
 ### Partitioned firtool hierarchy
 
-`firtool/graph_partitions.py` lowers each reachable generated module type with
+`cpphdl-graph-partitions` (built alongside `cpphdl`) lowers each reachable generated module type with
 its original method bodies and explicit child port boundaries. Small child
 wrappers capture conditional `_work` calls and their boolean arguments. The
 linker in `tools/cpphdl-graph-link.cpp` instantiates the serialized graphs,

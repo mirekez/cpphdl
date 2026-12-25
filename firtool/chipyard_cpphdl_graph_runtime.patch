@@ -13,7 +13,7 @@ diff --git a/scripts/build-cpphdl-rocket64-graph.sh b/scripts/build-cpphdl-rocke
 +  link_rpath=("-Wl,-rpath,$cxx_library_dir")
 +  cmake_rpath=("-DCMAKE_BUILD_RPATH=$cxx_library_dir")
 +fi
- [[ -x "$cpphdl_tool" && -f "$partition_tool" && -f "$link_source" ]] || {
+ [[ -x "$cpphdl_tool" && -x "$partition_tool" && -f "$link_source" ]] || {
    echo "error: current cpphdl compiler and graph partition tools are required" >&2; exit 1;
 @@ -35,8 +44,8 @@
    --jobs "${CPPHDL_GRAPH_JOBS:-1}" "${partition_args[@]}" 2>&1 | tee "$attempt/extract.log"

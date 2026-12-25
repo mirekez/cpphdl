@@ -18,7 +18,7 @@ diff --git a/scripts/build-cpphdl-rocket64-graph.sh b/scripts/build-cpphdl-rocke
 +for host in "${combinational_hosts[@]}"; do
 +  partition_args+=(--combinational-host "$host")
 +done
- python3 "$partition_tool" --source "$output_dir" --output "$partitions" \
+ "$partition_tool" --source "$output_dir" --output "$partitions" \
    --cpphdl "$cpphdl_tool" --include "$cpphdl_include" \
 -  --jobs "${CPPHDL_GRAPH_JOBS:-1}" 2>&1 | tee "$attempt/extract.log"
 +  --jobs "${CPPHDL_GRAPH_JOBS:-1}" "${partition_args[@]}" 2>&1 | tee "$attempt/extract.log"

@@ -91,6 +91,13 @@ for pattern in /cpphdl-build/ /tools/circt-cpphdl/ /tools/circt-cpphdl-sdk/ /too
 done
 
 step "Apply Chipyard C++HDL integration"
+# Migrate only the legacy partition command before checking the layered patches.
+graph_script="$chipyard_root/scripts/build-cpphdl-rocket64-graph.sh"
+if [[ -f "$graph_script" ]] && grep -qF 'python3 "$partition_tool" --source' "$graph_script"; then
+  sed -i -e 's|$cpphdl_root/firtool/graph_partitions.py|$(dirname "$cpphdl_tool")/cpphdl-graph-partitions|' \
+    -e 's/-f "$partition_tool"/-x "$partition_tool"/' \
+    -e 's/^python3 "$partition_tool" --source/"$partition_tool" --source/' "$graph_script"
+fi
 apply_once "$chipyard_root" "$chipyard_patch" Chipyard
 apply_once "$chipyard_root" "$script_dir/chipyard_cpphdl_options.patch" "Chipyard runtime options"
 apply_once "$chipyard_root" "$script_dir/chipyard_cpphdl_firtool_zlib.patch" "Chipyard firtool zlib linkage"

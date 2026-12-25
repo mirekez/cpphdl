@@ -1006,10 +1006,10 @@ index 0000000000000000000000000000000000000000..c469c7bda8b23cd10b605d75b65f665e
 +cpphdl_tool=${CPPHDL_TOOL:-"$HOME/cpphdl/build/cpphdl"}
 +cpphdl_include=${CPPHDL_INCLUDE_DIR:-"$HOME/cpphdl/include"}
 +cpphdl_root=$(cd "$cpphdl_include/.." && pwd -P)
-+partition_tool=${CPPHDL_GRAPH_PARTITION_TOOL:-"$cpphdl_root/firtool/graph_partitions.py"}
++partition_tool=${CPPHDL_GRAPH_PARTITION_TOOL:-"$(dirname "$cpphdl_tool")/cpphdl-graph-partitions"}
 +link_source=${CPPHDL_GRAPH_LINK_SOURCE:-"$cpphdl_root/tools/cpphdl-graph-link.cpp"}
 +cxx=${CPPHDL_GRAPH_CXX:-clang++}
-+[[ -x "$cpphdl_tool" && -f "$partition_tool" && -f "$link_source" ]] || {
++[[ -x "$cpphdl_tool" && -x "$partition_tool" && -f "$link_source" ]] || {
 +  echo "error: current cpphdl compiler and graph partition tools are required" >&2; exit 1;
 +}
 +ulimit -c 0
@@ -1029,7 +1029,7 @@ index 0000000000000000000000000000000000000000..c469c7bda8b23cd10b605d75b65f665e
 +for host in "${combinational_hosts[@]}"; do
 +  partition_args+=(--combinational-host "$host")
 +done
-+python3 "$partition_tool" --source "$output_dir" --output "$partitions" \
++"$partition_tool" --source "$output_dir" --output "$partitions" \
 +  --cpphdl "$cpphdl_tool" --include "$cpphdl_include" \
 +  --jobs "${CPPHDL_GRAPH_JOBS:-1}" "${partition_args[@]}" 2>&1 | tee "$attempt/extract.log"
 +linker="$build_dir/graph-link"

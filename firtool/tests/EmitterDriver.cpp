@@ -5,36 +5,11 @@
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/Parser/Parser.h"
-#include "llvm/ADT/ScopeExit.h"
-#include "llvm/ADT/SmallString.h"
-#include "llvm/Support/FileSystem.h"
-#include "llvm/Support/MemoryBuffer.h"
-#include "llvm/Support/Program.h"
 #include "llvm/Support/raw_ostream.h"
-
-#include <filesystem>
+#include "TestRunner.h"
 #include <fstream>
-#include <optional>
-#include <stdexcept>
-#include <string>
-#include <vector>
 
-namespace fs = std::filesystem;
-
-static std::string read(const fs::path &path) {
-    auto buffer = llvm::MemoryBuffer::getFile(path.string());
-    if (!buffer)
-        throw std::runtime_error(path.string() + ": " + buffer.getError().message());
-    return (*buffer)->getBuffer().str();
-}
-
-static void run(const std::vector<std::string> &args) {
-    std::vector<llvm::StringRef> refs(args.begin(), args.end());
-    std::string error;
-    int status = llvm::sys::ExecuteAndWait(args.front(), refs, std::nullopt, {}, 0, 0, &error);
-    if (status != 0)
-        throw std::runtime_error(args.front() + " failed (" + std::to_string(status) + ") " + error);
-}
+using namespace test;
 
 // Cross the exporter's 64-operand chunk boundary twice, MSB first.
 static std::string concatModule() {
@@ -109,11 +84,8 @@ static void checkLayout(mlir::ModuleOp module, const fs::path &dir, bool split) 
 }
 
 int main() try {
-    llvm::SmallString<128> path;
-    if (auto error = llvm::sys::fs::createUniqueDirectory("cpphdl-emitter", path))
-        throw std::runtime_error(error.message());
-    auto cleanup = llvm::make_scope_exit([&] { llvm::sys::fs::remove_directories(path); });
-    fs::path base(path.str().str());
+    Workspace temp;
+    const auto &base = temp.path;
 
     mlir::MLIRContext context;
     context.loadDialect<circt::hw::HWDialect, circt::comb::CombDialect, circt::seq::SeqDialect>();
@@ -129,7 +101,7 @@ int main() try {
     ir.replace(ir.rfind(capacity), capacity.size(), "7");
     checkRejection(context, ir, base / "conflict", "bindings differ");
     checkRejection(context, "hw.module.extern @Unbound<DEPTH: i32>()",
-                   base / "unbound", "concrete integer or string value");
+                   base / "unbound", "concrete integer, double, or string value");
     llvm::outs() << "PASS: single and split extern parameter diagnostics\n";
 } catch (const std::exception &error) {
     llvm::errs() << "Emitter test: " << error.what() << '\n';

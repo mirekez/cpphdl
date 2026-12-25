@@ -155,28 +155,29 @@ against cached artifacts.
 
 ## Integration Checks
 
-`CPPHDL_MAKE_FIRTOOL` defaults to `OFF`. Enable it to build the C++ emitter
-regression directly from `firrtl_cpphdl.patch`. Use the LLVM and MLIR 21.1.3
-packages in `requirements.yaml`. The first build downloads a pinned CIRCT
-source archive and builds the required dialects against the same LLVM as
-C++HDL. It does not use the prebuilt Chipyard SDK or require an emitter binary.
+`CPPHDL_MAKE_FIRTOOL` defaults to `OFF`. Enable it to build the patched
+FIRRTL frontend and three C++ tests. Use the LLVM and MLIR 21.1.3 packages
+in `requirements.yaml`. The first build downloads a pinned CIRCT source archive
+and builds firtool against the same LLVM as C++HDL. No prebuilt Chipyard SDK,
+external `firtool-cpphdl`, or Python test driver is needed.
 
 ```sh
 cmake -S . -B build -DCPPHDL_MAKE_FIRTOOL=ON
-cmake --build build --target firtool_emitter_support -j4
-ctest --test-dir build --output-on-failure -R '^firtool_emitter_support$'
+cmake --build build --target firtool_emitter_support firtool_firrtl_checks -j4
+ctest --test-dir build --output-on-failure -R '^firtool_(emitter_support|external_parameters|wide_multiply)$'
 ```
 
-This test requires `BUILD_TESTING=ON` (the default) and runs independently of
-`CPPHDL_BUILD_TESTS` and Python discovery. It exports MLIR to single-file and
-split C++HDL, compiles and runs both layouts, and checks diagnostics for
-conflicting and unbound external parameters.
+These tests require `BUILD_TESTING=ON` (the default) but not `CPPHDL_BUILD_TESTS`.
+The emitter test runs single-file and split C++HDL and checks error diagnostics.
+The other two start with FIRRTL files and verify external parameter metadata
+and wide products in plain C++ and the native graph.
 
-To include the graph partition tests, enable `CPPHDL_BUILD_TESTS` and build
-the project. The separate external parameter and wide multiply tests are
-registered only when CMake finds `firtool-cpphdl`.
+The one- and three-thread partition tests use `CPPHDL_BUILD_TESTS=ON` and do
+not require CIRCT. The C++ partitioner is built beside the converter; set
+`CPPHDL_GRAPH_PARTITION_TOOL` to override its location in benchmark scripts.
+With both options enabled, run all five tests:
 
 ```sh
-ctest --test-dir build --output-on-failure \
-  -R '^(firtool_(emitter_support|external_parameters|wide_multiply)|cpp_graph_firtool_(partitions|partition_threads))$'
+cmake --build build --target firtool_partition_checks -j4
+ctest --test-dir build --output-on-failure -L firtool
 ```
