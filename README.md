@@ -3,7 +3,7 @@
 C++HDL is a Hardware Description Language framework built over C++RTL dialect. It's
 
 0. Open Source flow from C++RTL models to SystemVerilog or gates level output
-1. 10-50x faster than verilator simulation (run), based on registers, clocks, gates and transistors
+1. 4-20x faster than verilator simulation (run), based on registers, clocks, gates and transistors
 2. Proven efficient AI-human hw. fixture media language (more detailed than prompt, less detailed than verilog)
 3. Build very large RTL models in C++ and run them on native GPUs/clusters
 4. HLS and Synthesis layers with floating retiming capabilities to translate generic C++ to C++RTL or gates/auto-pipeline
