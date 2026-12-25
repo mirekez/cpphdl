@@ -1,4 +1,4 @@
-![C++HDL logo](doc/cpphdl-logo.png)
+<img src="doc/cpphdl-logo.png" alt="C++HDL logo" width="200">
 
 # C++HDL
 
