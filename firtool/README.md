@@ -65,6 +65,12 @@ models for UART, TSI and DRAM. Individual build scripts do not run tests.
   `CPPHDL_REOPTIMIZE_COMBS=0`: also reuse an optimized comb schedule.
 - `CPPHDL_CONFIG`: configuration for C++HDL backends, default `RocketConfig`.
 - `CPPHDL_TOOL`, `CPPHDL_GRAPH_CXX`: override the converter and graph host compiler.
+- `CPPHDL_GRAPH_PARTITION_TOOL`: path to the `cpphdl-graph-partitions` executable
+  (defaults to the converter's directory). Rocket builds or refreshes it in
+  the project's configured `build/` directory before export. Explicit overrides
+  and external build directories are checked but never rebuilt.
+- `CPPHDL_GRAPH_LINK_SOURCE`: override the graph linker source, normally
+  `tools/cpphdl-graph-link.cpp` alongside the C++HDL include directory.
 - `CPPHDL_TIMEOUT`, `CPPHDL_MAX_CYCLES`: C++HDL run limits;
   `RV64_TIMEOUT`, `RV64_MAX_CYCLES`: Verilator run limits.
 
@@ -91,7 +97,7 @@ simulated RAM on both backends. Use `--runs 3` for medians or `--rebuild` to inv
 the build scripts again. The summary and per-run logs are under
 `benchmarks/rocket64/compare.*`.
 
-After updating, rebuild the partition generator before running the comparison:
+To rebuild the partition generator manually before running the comparison:
 
 ```sh
 # From the repository root

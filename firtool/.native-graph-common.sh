@@ -1,4 +1,32 @@
 #!/usr/bin/env bash
+rocket_graph_tools() {
+  local firtool=$1 converter=$2 include=$3 bin partition source
+  bin=$(dirname -- "$converter")
+  partition=${CPPHDL_GRAPH_PARTITION_TOOL:-"$bin/cpphdl-graph-partitions"}
+  source=${CPPHDL_GRAPH_LINK_SOURCE:-"$include/../tools/cpphdl-graph-link.cpp"}
+  if [[ ! -f "$source" ]]; then
+    echo "error: missing graph linker source: $source (set CPPHDL_GRAPH_LINK_SOURCE)" >&2
+    return 1
+  fi
+
+  # Older build trees predate the C++ partitioner. Only update our own build.
+  if [[ -z ${CPPHDL_GRAPH_PARTITION_TOOL:-} && "$bin" -ef "$firtool/../build" &&
+        -f "$bin/CMakeCache.txt" && ( ! -e "$partition" || "$firtool/GraphPartitions.cpp" -nt "$partition" ) ]]; then
+    local cmake=${CMAKE:-cmake}
+    echo "Preparing Rocket graph partitioner: $partition"
+    if [[ ! -e "$partition" ]]; then
+      "$cmake" -S "$firtool/.." -B "$bin" || return 1
+    fi
+    "$cmake" --build "$bin" --target cpphdl-graph-partitions || return 1
+  fi
+  if [[ ! -f "$partition" || ! -x "$partition" ]]; then
+    echo "error: missing or non-executable graph partitioner: $partition" >&2
+    echo "Build cpphdl-graph-partitions or set CPPHDL_GRAPH_PARTITION_TOOL to its executable." >&2
+    return 1
+  fi
+  export CPPHDL_GRAPH_PARTITION_TOOL="$partition" CPPHDL_GRAPH_LINK_SOURCE="$source"
+}
+
 native_graph_threads() {
   local attempt threads
   [[ -s "$1/latest-success" ]] || return 1

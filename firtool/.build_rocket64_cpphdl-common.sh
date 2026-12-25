@@ -32,6 +32,7 @@ if [[ "$backend" == native-graph ]]; then
   export CPPHDL_OPTIMIZE_THREADS="$native_threads"
   source "$product_root/.native-graph-common.sh"
   rocket_native_config "$native_threads"
+  rocket_graph_tools "$product_root" "$cpphdl_tool" "$cpphdl_include"
   export CPPHDL_GRAPH_OPTIONS="${rocket_graph_options[*]}"
   if [[ ${ROCKET64_NATIVE_PROFILE:-0} == 1 ]]; then
     export CPPHDL_EXTRA_DEFINITIONS="${CPPHDL_EXTRA_DEFINITIONS:-} CPPHDL_NATIVE_DISPATCH_PROFILE"
