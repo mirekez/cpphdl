@@ -1,3 +1,5 @@
+![C++HDL logo](doc/cpphdl-logo.png)
+
 # C++HDL
 
 C++HDL is a Hardware Description Language framework built over C++RTL dialect. It's
