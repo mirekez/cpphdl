@@ -1,10 +1,14 @@
 # 1.5
 
- - HLS kit appeared in hls/
- - synthesis kit appeared in synth/ with retiming
- - native graph high speed simulation mode
- - multi-thread native graph mode
- - hdlcpp SV to C++ converter in development...
+ - Native Graph Simulation – high-performance multithreaded simulation with adaptive scheduling, memoization and parallel execution
+ - HLS – optional high-level synthesis layer over C++RTL, OpenMP parallelization, floating-point arithmetic, threads and FIFOs
+ - Synthesis – floating pipeline retiming, FPGA DSP mapping, BRAM inference and memory optimization
+ - Analog – analog circuit modeling, mixed-signal simulation and ASIC physical layout workflows
+ - FIRRTL integration – direct FIRRTL-to-C++RTL conversion through CIRCT
+ - HDLCPP – improved SystemVerilog to C++RTL conversion and native graph generation
+ - Benchmarking – eight major RISC-V designs compared against Verilator with up to 16 threads.
+ - Portability – fully static compiler binaries, improved Conda integration and CPU compatibility
+ - Quality – extensive compiler fixes, regression tests, documentation and new hardware examples
 
 # 1.4
 
