@@ -1,12 +1,27 @@
 """Compile and execute concatenation fixtures using HDLCPP or Verilator."""
 import argparse
+import errno
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from TestToolchain import TestToolchain
+
+
+class BuildDirectory(tempfile.TemporaryDirectory):
+    def cleanup(self):
+        # NFS can briefly retain a .nfs file after the simulator exits.
+        for delay in (0.05, 0.1, 0.2, 0.4):
+            try:
+                return super().cleanup()
+            except OSError as error:
+                if error.errno not in (errno.ENOTEMPTY, errno.EBUSY):
+                    raise
+                time.sleep(delay)
+        super().cleanup()
 
 
 def main():
@@ -22,7 +37,7 @@ def main():
     source = fixtures / (args.fixture + '.sv')
     runner = fixtures / (args.fixture + 'Run.cc')
     args.work.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=args.work) as directory:
+    with BuildDirectory(dir=args.work) as directory:
         work = Path(directory)
         toolchain = TestToolchain(args.cxx, args.verilator, work)
 
