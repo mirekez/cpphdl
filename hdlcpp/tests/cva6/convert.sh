@@ -18,7 +18,6 @@ gawk -v root="$OUT" '
     }
     { gsub(/@OUT@/, root); print > target }
 ' "$SCRIPT_DIR/conversion.in"
-cp "$SCRIPT_DIR"/run_cpphdl_testharness* "$OUT/"
 source "$OUT/environment.sh"
 export HDLCPP_DEFINES=VERILATOR
 HDLCPP_INCLUDE_DIRS=

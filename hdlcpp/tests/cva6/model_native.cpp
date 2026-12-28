@@ -1,8 +1,7 @@
 #include "model.h"
 #include "native_memory.h"
-#include "run_cpphdl_testharness_model.h"
+#include "model_api.h"
 #include <memory>
-#include <stdexcept>
 #include <cstdio>
 #include <cstdlib>
 
@@ -13,7 +12,6 @@ uint64_t edges = 0;
 }
 
 void cpphdl_model_create() { model = std::make_unique<cpphdl_native::Model>(); }
-void cpphdl_model_assign() {}
 void cpphdl_model_set_reset(bool value) { resetInput = value; }
 void cpphdl_model_set_rtc(bool value) { rtcInput = value; }
 void cpphdl_model_strobe() {
@@ -38,7 +36,6 @@ void cpphdl_model_write_byte(uint64_t offset, uint8_t value) {
     word = (word & ~(0xffull << shift)) | (uint64_t(value) << shift);
 }
 void cpphdl_model_apply_memory() {}
-uint64_t cpphdl_model_read_word(uint64_t offset) { return model->CVA6_GRAPH_SRAM.at(offset / 8)[0]; }
 void cpphdl_model_configure(uint64_t maxCycles, uint32_t tohost) {
     model->cycle_limit[0] = maxCycles;
     model->tohost[0] = tohost;
@@ -55,6 +52,3 @@ uint32_t cpphdl_model_exit() {
         std::fprintf(stderr, "CVA6_GRAPH_EDGES total_cycles=%llu\n", static_cast<unsigned long long>(edges));
     return model->exit[0];
 }
-void cpphdl_model_trace_hartinfo() { throw std::runtime_error("native graph does not export this diagnostic probe"); }
-void cpphdl_model_trace_rvfi_rd(uint64_t) { throw std::runtime_error("native graph does not export this diagnostic probe"); }
-void cpphdl_model_trace_irq(uint64_t) { throw std::runtime_error("native graph does not export this diagnostic probe"); }

@@ -144,8 +144,12 @@ prepare_verilator() {
     export VERILATOR
 }
 
+have_fesvr() {
+    [[ -f "$FESVR/include/fesvr/dtm.h" && -f "$FESVR/include/fesvr/elfloader.h" && -f "$FESVR/lib/libfesvr.a" ]]
+}
+
 build_fesvr() {
-    if [[ -f "$FESVR/include/fesvr/dtm.h" && -f "$FESVR/lib/libfesvr.a" ]]; then return; fi
+    if have_fesvr; then return; fi
     [[ "$FESVR" == "$ROOT/fesvr" ]] || die "install FESVR in $FESVR or unset SPIKE_INSTALL_DIR"
     [[ -n "$CXX" ]] || die 'install clang++ or set CPPHDL_CXX'
     local spike="$SOURCE/verif/core-v-verif/vendor/riscv/riscv-isa-sim"
@@ -213,7 +217,7 @@ fingerprint() {
         printf '%s\n' "$mode" "$SOURCE" "$CVA6_REVISION"
         compilation_inputs "$mode"
         if [[ "$mode" == hdlcpp ]]; then
-            sha256sum "$HDLCPP" "$SCRIPT_DIR/convert.sh" "$SCRIPT_DIR/conversion.in" "$SCRIPT_DIR"/run_cpphdl_testharness*
+            sha256sum "$HDLCPP" "$SCRIPT_DIR/convert.sh" "$SCRIPT_DIR/conversion.in"
         else
             printf '%s\n' "${HOST_RUNTIME_FLAGS[@]}"
             sha256sum "$CXX" "$FESVR/lib/libfesvr.a"
@@ -226,10 +230,13 @@ fingerprint() {
                 "$VERILATOR" --version
                 find "$runtime/include" -type f -print0 | sort -z | xargs -0r sha256sum
             else
-                sha256sum "$HDLCPP" "$CPPHDL" "$ROOT/stamps/hdlcpp" "$SCRIPT_DIR"/*.cpp
+                sha256sum "$HDLCPP" "$CPPHDL" "$ROOT/stamps/hdlcpp" "$SCRIPT_DIR"/{model_api.h,run_cpphdl.cpp}
                 find "$REPO/include" -name '*.h' -type f -print0 | sort -z | xargs -0r sha256sum
                 if [[ "$mode" == *native-graph* ]]; then
+                    sha256sum "$SCRIPT_DIR"/{model_native,native_graph_top}.cpp
                     find "$REPO/tools" -maxdepth 1 -type f -print0 | sort -z | xargs -0r sha256sum
+                else
+                    sha256sum "$SCRIPT_DIR"/{model_default,combs_top,link_objects}.cpp
                 fi
             fi
         fi
@@ -256,14 +263,14 @@ prepare_elf() {
     local linker="$SOURCE/config/gen_from_riscv_config/linker/link.ld"
     local flags=(-O2 -static -mcmodel=medany -fvisibility=hidden -nostdlib -nostartfiles -ffreestanding -fno-builtin -msmall-data-limit=0 -march=rv32imac_zicsr_zifencei -mabi=ilp32)
     local includes=(-I"$common" -I"$SOURCE/verif/tests/custom/env" -I"$SOURCE/verif/sim/dv/user_extension")
-    signature=$({ declare -f prepare_elf; printf '%s\n' "$SOURCE" "$CVA6_REVISION"; sha256sum "$cc" "$cxx" "$SCRIPT_DIR/matrix_multiply_large.cpp" "$SCRIPT_DIR/matrix_runtime.c"; } | sha256sum | cut -d ' ' -f1)
+    signature=$({ declare -f prepare_elf; printf '%s\n' "$SOURCE" "$CVA6_REVISION"; sha256sum "$cc" "$cxx" "$SCRIPT_DIR/../matrix_multiply_large.cpp" "$SCRIPT_DIR/matrix_runtime.c"; } | sha256sum | cut -d ' ' -f1)
     if [[ ${CVA6_REBUILD:-0} != 1 && -f "$ROOT/stamps/elf" && $(head -1 "$ROOT/stamps/elf") == "$signature" ]] &&
         tail -n +2 "$ROOT/stamps/elf" | sha256sum --check --status; then
         echo 'matmul ELF: verified cached build'
         return
     fi
     mkdir -p "$ROOT/elf"
-    "$cxx" "${flags[@]}" "${includes[@]}" -fno-exceptions -fno-rtti -c "$SCRIPT_DIR/matrix_multiply_large.cpp" -o "$ROOT/elf/matrix.o"
+    "$cxx" "${flags[@]}" "${includes[@]}" -fno-exceptions -fno-rtti -c "$SCRIPT_DIR/../matrix_multiply_large.cpp" -o "$ROOT/elf/matrix.o"
     "$cc" "${flags[@]}" "${includes[@]}" -c "$SCRIPT_DIR/matrix_runtime.c" -o "$ROOT/elf/runtime.o"
     "$cc" "${flags[@]}" "${includes[@]}" -c "$common/crt.S" -o "$ROOT/elf/crt.o"
     # The RV32IMAC workload and its startup code link without a compiler runtime.
@@ -332,7 +339,7 @@ native_graph() {
     gawk -F '\t' '$4 ~ /\.dut\.i_sram\.i_tc_sram_wrapper\[0\]\.i_tc_sram\.sram$/ { if ($2!=64 || $3!=33554432) exit 1; print "#define CVA6_GRAPH_SRAM memory" $1; count++ } END { if(count!=1) exit 1 }' "$output/graph/memories.tsv" > "$output/native_memory.h"
     local -a flags=(-std=c++23 -O2 -g0 -pthread -I"$output/graph" -I"$output" -I"$ROOT/ordinary"
                     -I"$REPO/include" -I"$FESVR/include")
-    local -a sources=("$ROOT/ordinary/run_cpphdl_testharness.cpp" "$SCRIPT_DIR/run_native_graph_model.cpp"
+    local -a sources=("$SCRIPT_DIR/run_cpphdl.cpp" "$SCRIPT_DIR/model_native.cpp"
                      "$output/graph/"model.part.*.cpp)
     local -a objects=()
     local source_file
@@ -355,7 +362,7 @@ build_model() {
     else
         HDLCPP=$(bash "$SCRIPT_DIR/../benchmark-hdlcpp.sh")
     fi
-    if [[ "$mode" != hdlcpp && ( ! -f "$FESVR/lib/libfesvr.a" || ! -f "$FESVR/include/fesvr/dtm.h" ) ]]; then
+    if [[ "$mode" != hdlcpp ]] && ! have_fesvr; then
         prepare_verilator
         stage fesvr bash "$SCRIPT_DIR/build.sh" fesvr
     fi
@@ -521,7 +528,8 @@ cpp_model() {
     mkdir -p "$CACHE"
     cp -a "$ROOT/ordinary" "$WORK"
     cd "$WORK"
-    HDLCPP_OPTIMIZE_INSTANTIATIONS_PER_FILE=24 HDLCPP_OPTIMIZE_MAX_DEFINITION_BYTES_PER_FILE=200000 "$HDLCPP" --optimize run_cpphdl_testharness_optimize_seed.cpp
+    cp "$SCRIPT_DIR"/{combs_top.cpp,model_api.h} .
+    HDLCPP_OPTIMIZE_INSTANTIATIONS_PER_FILE=24 HDLCPP_OPTIMIZE_MAX_DEFINITION_BYTES_PER_FILE=200000 "$HDLCPP" --optimize combs_top.cpp
     local flags=(-std=c++23 -g0 -w -mcmodel=medium -fno-strict-aliasing -I"$REPO/include" -I"$WORK" -I"$FESVR/include" -fno-crash-diagnostics)
     if [[ "$mode" == cpphdl-optimize-combs ]]; then optimize_combs; fi
     {
@@ -554,14 +562,10 @@ cpp_model() {
         }
         { prefix=prefix $0 "\n" }
     ' canonical.tsv $(grep -L 'cpphdl_optimized_root_' cpphdl_optimized_inst_*.cpp)
-    local -a objects=() runtime=()
-    for source in run_cpphdl_testharness_model_*.cpp; do
-        if [[ "$mode" == cpphdl-optimize-combs && ( "$source" == *_bind.cpp || "$source" == *_cycle.cpp ) ]]; then continue; fi
-        runtime+=("$WORK/$source")
-    done
-    if [[ "$mode" == cpphdl-optimize-combs ]]; then runtime+=("$WORK/run_cpphdl_testharness_optimized_bind.cpp" "$WORK/run_cpphdl_testharness_optimized_cycle.cpp"); fi
-    compile_group -O2 runner "$WORK/run_cpphdl_testharness.cpp"
-    compile_group -O2 runtime "${runtime[@]}"
+    local -a objects=()
+    compile_group -O2 runner "$SCRIPT_DIR/run_cpphdl.cpp"
+    if [[ "$mode" == cpphdl-optimize-combs ]]; then flags+=(-DCVA6_OPTIMIZE_COMBS); fi
+    compile_group -O2 runtime "$SCRIPT_DIR/model_default.cpp"
     if [[ "$mode" == cpphdl-optimize-combs ]]; then
         for source in "$WORK/"cpphdl_opt_t0_optimized_combs*.cpp; do compile_group -O2 "comb-$index" "$source"; ((index+=1)); done
     fi

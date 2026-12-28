@@ -12,7 +12,7 @@ to `b91c90914c19f114d35c8f6b73408eb241ed847c`. The upstream `smart_run` SoC hold
 hart 1 in reset. The RTL contains two cores, and one runs the workload in both
 flows.
 
-The workload is the shared `../cva6/matrix_multiply_large.cpp`, compiled for
+The workload is the shared [matrix_multiply_large.cpp](../matrix_multiply_large.cpp), compiled for
 RV64 with `MATRIX_SIZE=32` and `MATRIX_REPEATS=5`. Every simulator loads the same
 image. A successful run prints the expected checksum.
 

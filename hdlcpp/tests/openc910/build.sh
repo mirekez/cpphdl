@@ -128,7 +128,7 @@ prepare() {
         "${HOST_RUNTIME_FLAGS[@]}" -o "$ROOT/tools/available-space"
     local flags=(-O2 -march=rv64imac_zicsr_zifencei -mabi=lp64 -mcmodel=medany -msmall-data-limit=0
         -ffreestanding -fno-builtin -fno-pie -fno-stack-protector)
-    local matrix_source="$SCRIPT_DIR/../cva6/matrix_multiply_large.cpp" source_checksum
+    local matrix_source="$SCRIPT_DIR/../matrix_multiply_large.cpp" source_checksum
     source_checksum=$(sha256sum "$matrix_source")
     "${CROSS}g++" "${flags[@]}" -fno-exceptions -fno-rtti -c "$matrix_source" -o "$ROOT/elf/matrix.o"
     "${CROSS}gcc" "${flags[@]}" -c "$SCRIPT_DIR/runtime.c" -o "$ROOT/elf/runtime.o"
@@ -502,7 +502,7 @@ simulate() {
 }
 
 workload_ready() {
-    grep -Fxq "$(sha256sum "$SCRIPT_DIR/../cva6/matrix_multiply_large.cpp")" "$ROOT/elf/image.sha256" &&
+    grep -Fxq "$(sha256sum "$SCRIPT_DIR/../matrix_multiply_large.cpp")" "$ROOT/elf/image.sha256" &&
         sha256sum --check --status "$ROOT/elf/image.sha256"
 }
 

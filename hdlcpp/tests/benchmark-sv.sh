@@ -166,7 +166,7 @@ SECTIONS {
 EOF
     local -a flags=("-march=$isa" -mabi=ilp32 -mno-relax -msmall-data-limit=0)
     "${cross}g++" "${flags[@]}" "${rv32_workload_flags[@]}" -O2 -ffreestanding -fno-pie -fno-exceptions -fno-rtti \
-        -fno-stack-protector -c "$test_dir/cva6/matrix_multiply_large.cpp" -o workload.o || return
+        -fno-stack-protector -c "$test_dir/matrix_multiply_large.cpp" -o workload.o || return
     "${cross}gcc" "${flags[@]}" -DMAILBOX="$mailbox" -c start.S -o start.o || return
     "${cross}gcc" "${flags[@]}" -O2 -ffreestanding -fno-pie -nostdlib -static -no-pie \
         -Wl,--no-relax,--build-id=none -T workload.ld start.o workload.o "${runtime[@]}" -o workload.elf || return
@@ -419,7 +419,7 @@ benchmark_main() {
     flock 9
     fixture_id=$({
         printf '%s\n' "$revision" "${CROSS_COMPILE:-}" "${RISCV_HOME:-}"
-        sha256sum "$test_dir/benchmark-sv.sh" "$test_dir/$project/build.sh" "$test_dir/cva6/matrix_multiply_large.cpp"
+        sha256sum "$test_dir/benchmark-sv.sh" "$test_dir/$project/build.sh" "$test_dir/matrix_multiply_large.cpp"
         if ((${#fixture_inputs[@]})); then sha256sum "${fixture_inputs[@]}"; fi
         printf 'short=%s\n' "${short_workload:-0}"
         if [[ ${block_simulation:-0} == 1 ]]; then

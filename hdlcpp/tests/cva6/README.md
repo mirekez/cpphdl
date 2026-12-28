@@ -10,8 +10,8 @@ Run from this directory on Linux:
 workload, converts the RTL with HDLCPP, and builds Verilator and C++HDL native
 graph at 1, 4, and 8 threads, in that order. `./.compare.sh` rebuilds and runs
 the same pairs. Set `BENCH_THREADS` to 1, 4, or 8 to select a single pair.
-The benchmark uses `cv32a6_imac_sv32`
-and five 32×32 integer matrix multiplies (163,840 MACs).
+The benchmark runs the [shared matrix workload](../matrix_multiply_large.cpp)
+on `cv32a6_imac_sv32`: five 32×32 integer matrix multiplies (163,840 MACs).
 
 ## Prerequisites
 
@@ -39,7 +39,7 @@ for the upstream Makefile.
 | `CVA6_WORK_ROOT` | `./build` relative to this fixture |
 | `RISCV` or `RISCV_HOME` | `$HOME/riscv`. `RISCV` takes precedence when both are set. |
 | `CVA6_CROSS_COMPILE` | Find `riscv32-unknown-elf-` or `riscv64-unknown-elf-` under `$RISCV/bin` or on `PATH` |
-| `SPIKE_INSTALL_DIR` | FESVR built in the work root. An override must contain `include/fesvr/dtm.h` and `lib/libfesvr.a` |
+| `SPIKE_INSTALL_DIR` | FESVR built in the work root. An override must include the matching FESVR headers (including `dtm.h` and `elfloader.h`) and `lib/libfesvr.a` |
 | `HDLCPP` | `build/hdlcpp/Release/hdlcpp`, `build/hdlcpp/hdlcpp`, `hdlcpp/build/hdlcpp`, or `PATH` |
 | `CPPHDL` | `build/Release/cpphdl`, `build/cpphdl`, or `PATH` |
 | `CPPHDL_CXX` | `clang++` on `PATH`, with a fallback to the project's `.conda/bin` |
@@ -65,6 +65,12 @@ The first entry point prepares the source, workload, FESVR and Verilator
 baseline. The native graph build generates the shared HDLCPP conversion on
 demand. `./.build_cva6_hdlcpp.sh` can also build that conversion separately.
 Use the same overrides for each command.
+
+The shared runner (`run_cpphdl.cpp`) loads the RV32 ELF through FESVR and
+checks completion through the converted RVFI tracer. `model_native.cpp` and
+`model_default.cpp` implement `model_api.h` for the native graph and ordinary
+C++HDL builds. The latter also handles optimized combs. The converted RTL
+and generated model sources stay in the work root.
 
 Both `./.build_all.sh` and `./.compare.sh` accept `--all` to add C++HDL with
 `--optimize-combs` and default C++HDL. Every comparison rebuilds the workload,
