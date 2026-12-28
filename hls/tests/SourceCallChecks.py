@@ -36,6 +36,9 @@ def main():
         text=log.read_text()
         if r.returncode:raise RuntimeError(f'{log}: {text[-4000:]}')
         return text
+    # Keep RTL generation serial to avoid intermittent Verilator crashes.
+    # Only the generated C++ build should use parallel jobs.
+    verilate=[a.verilator,'--cc','--exe','--build','--verilate-jobs','1','--build-jobs','2','-Wno-fatal']
     try:
         for lanes in (2,4):
             work=a.work/f'lanes-{lanes}'
@@ -72,7 +75,7 @@ def main():
                 obj=work/(kind+'-obj')
                 flags=f'-std=c++17 -O1 -DSOURCE_CALL_LANES={lanes}'
                 if kind=='mapped':flags+=' -DSOURCE_CALL_RETIMED'
-                text=run([a.verilator,'--cc','--exe','--build','-j','2','-Wno-fatal',
+                text=run([*verilate,
                     '--top-module',top,'--prefix','VSourceCallTop','--Mdir',obj,'-CFLAGS',flags,
                     '-MAKEFLAGS',f'CXX={a.cxx} LINK={a.cxx}',rtl,tests/'SourceCallRun.cpp'],work/(kind+'-build.log'))
                 if '%Warning-LATCH' in text:raise AssertionError('latch in source pipeline')
@@ -102,7 +105,7 @@ def main():
             for kind,rtl,top in [('raw',stream_sv[0],stream_sv[0].stem),
                                  ('mapped',stream/'mapped/gates.v','SourceCallTop')]:
                 obj=stream/(kind+'-obj')
-                text=run([a.verilator,'--cc','--exe','--build','-j','2','-Wno-fatal',
+                text=run([*verilate,
                     '--top-module',top,'--prefix','VSourceCallTop','--Mdir',obj,
                     '-CFLAGS',f'-std=c++17 -O1 -DSOURCE_CALL_LANES={lanes}',
                     '-MAKEFLAGS',f'CXX={a.cxx} LINK={a.cxx}',rtl,tests/'SourceCallStreamRun.cpp'],

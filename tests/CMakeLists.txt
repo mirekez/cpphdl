@@ -115,7 +115,8 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME optimizer_assign_initialization COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/optimizer/AssignInitializationChecks.py"
         --cpphdl "$<TARGET_FILE:${CPPHDL_TEST_TARGET}>" --cxx "${CPPHDL_TEST_CXX}")
-    set_tests_properties(optimizer_assign_initialization PROPERTIES TIMEOUT 240 LABELS "optimizer")
+    # Compile direct and collected output for both optimizers at -O0 and -O2.
+    set_tests_properties(optimizer_assign_initialization PROPERTIES TIMEOUT 600 LABELS "optimizer")
     add_test(NAME optimizer_template_port_initializer COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/optimizer/TemplatePortInitializerChecks.py"
         --cpphdl "$<TARGET_FILE:${CPPHDL_TEST_TARGET}>" --cxx "${CPPHDL_TEST_CXX}")
@@ -354,6 +355,8 @@ if(Python3_Interpreter_FOUND)
             --cxx "${CPPHDL_TEST_CXX}" ${check_args})
         set_tests_properties("cpp_graph_native_${check_name}" PROPERTIES TIMEOUT 600)
     endforeach()
+    # The old and grouped split models each compile dozens of translation units.
+    set_tests_properties(cpp_graph_native_memorytransactions PROPERTIES TIMEOUT 1200)
     add_test(NAME cpp_graph_native_active_memory_commits COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/graph/NativeParallelMemoryChecks.py"
         --cxx "${CPPHDL_TEST_CXX}" --active-commits --task-workers 1 4 --jobs 2)
@@ -506,7 +509,8 @@ if(Python3_Interpreter_FOUND)
             "${CMAKE_CURRENT_SOURCE_DIR}/graph/NativeWordSliceChecks.py"
             --cxx "${CPPHDL_TEST_CXX}"
             --work "${CMAKE_CURRENT_BINARY_DIR}/native-word-slice")
-        set_tests_properties(native_graph_word_slice PROPERTIES TIMEOUT 300
+        # Thirteen separately compiled models run with ASan and UBSan.
+        set_tests_properties(native_graph_word_slice PROPERTIES TIMEOUT 900
             ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
     endif()
     if(CPPHDL_BUILD_HDLCPP)
