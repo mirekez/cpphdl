@@ -558,7 +558,8 @@ if(Python3_Interpreter_FOUND)
             "${CMAKE_CURRENT_SOURCE_DIR}/hdlcpp/NestedPackedChecks.py"
             --cpphdl "$<TARGET_FILE:${CPPHDL_TEST_TARGET}>" --hdlcpp "$<TARGET_FILE:hdlcpp>"
             --cxx "${CPPHDL_TEST_CXX}" --work "${CMAKE_CURRENT_BINARY_DIR}/nested-packed-graph")
-        set_tests_properties(hdlcpp_nested_packed_graph PROPERTIES TIMEOUT 600)
+        # Build 13 sanitized graph models and two external-field runners.
+        set_tests_properties(hdlcpp_nested_packed_graph PROPERTIES TIMEOUT 1200)
         add_test(NAME hdlcpp_declared_ranges_graph COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/hdlcpp/DeclaredRangesChecks.py"
             --cpphdl "$<TARGET_FILE:${CPPHDL_TEST_TARGET}>" --hdlcpp "$<TARGET_FILE:hdlcpp>"
@@ -605,7 +606,8 @@ if(Python3_Interpreter_FOUND)
                 --cpphdl "$<TARGET_FILE:${CPPHDL_TEST_TARGET}>" --hdlcpp "$<TARGET_FILE:hdlcpp>"
                 --cxx "${CPPHDL_TEST_CXX}" --verilator "${CPPHDL_NETLIST_VERILATOR}"
                 --work "${CMAKE_CURRENT_BINARY_DIR}/guarded-feedback")
-            set_tests_properties(graph_guarded_feedback PROPERTIES TIMEOUT 480
+            # Each of three designs builds two C++ graphs, an SV graph and a Verilator model.
+            set_tests_properties(graph_guarded_feedback PROPERTIES TIMEOUT 900
                 ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
             add_test(NAME graph_undriven_variable COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/graph/UndrivenVariableChecks.py"
