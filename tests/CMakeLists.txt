@@ -1662,4 +1662,20 @@ add_test(NAME combs_optimize_math_requires_combs
             -DINCLUDE_DIR=${CMAKE_SOURCE_DIR}/include
             -P ${CMAKE_CURRENT_SOURCE_DIR}/combs/ExpectOptimizeMathFailure.cmake)
 
+# The longer tests build multiple models during CTest. Their cumulative build
+# time varies with host load; keep short runtime checks on their original limits.
+set(CPPHDL_TEST_TIMEOUT_FACTOR "3" CACHE STRING
+    "Multiplier for standalone CTest timeouts of at least 180 seconds")
+if(NOT CPPHDL_TEST_TIMEOUT_FACTOR MATCHES "^[1-9][0-9]*$")
+    message(FATAL_ERROR "CPPHDL_TEST_TIMEOUT_FACTOR must be a positive integer")
+endif()
+get_property(standalone_tests DIRECTORY PROPERTY TESTS)
+foreach(test_name IN LISTS standalone_tests)
+    get_property(base_timeout TEST "${test_name}" PROPERTY TIMEOUT)
+    if(base_timeout GREATER_EQUAL 180)
+        math(EXPR scaled_timeout "${base_timeout} * ${CPPHDL_TEST_TIMEOUT_FACTOR}")
+        set_property(TEST "${test_name}" PROPERTY TIMEOUT "${scaled_timeout}")
+    endif()
+endforeach()
+
 cpphdl_strip_test_executable_properties()

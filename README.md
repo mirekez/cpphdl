@@ -98,6 +98,12 @@ for the examples. Both default to `ON`; neither is needed to include the headers
 in your own design. The old option names are accepted with a deprecation warning
 and migrated to the new names; explicitly supplied new values take precedence.
 
+Some standalone tests compile several models during CTest. For tests registered
+in `tests/` with a base timeout of 180 seconds or more, CMake multiplies that
+timeout by `CPPHDL_TEST_TIMEOUT_FACTOR` (default `3`). Configure with
+`-DCPPHDL_TEST_TIMEOUT_FACTOR=1` for the original limits or a larger positive
+integer for slower hosts. Individual command timeouts are unchanged.
+
 For example, convert a SystemVerilog top to a native graph:
 
 ```sh
