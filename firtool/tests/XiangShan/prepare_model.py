@@ -89,6 +89,7 @@ def graph_hosts(graph, generated):
             if port["direction"] == "input":
                 lines.append(f'  cpphdl::logic<{port["width"]}> {ident}_{port["name"]} = 0;')
     lines.extend(['', 'public:', f'  static constexpr unsigned active_host_count = {len(active)};',
+                  '  const auto& graph() const { return model; }',
                   '  GraphSimulation() {', *idle_outputs])
     for host in active:
         ident = f'h{host["index"]}'

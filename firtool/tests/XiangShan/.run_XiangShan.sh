@@ -31,6 +31,13 @@ case "$backend" in
     if [[ $backend == native-graph ]]; then
       source "$firtool_root/.native-graph-common.sh"
       native_graph_spin "$native_graph_threads"
+      if [[ ${XIANGSHAN_NATIVE_PIN:-0} == 1 || ${XIANGSHAN_NATIVE_STATS:-0} == 1 ]]; then
+        info=$("$sim" --build-info) || die "cannot query native simulator: $sim"
+        [[ $info == *"XiangShan runtime options: XIANGSHAN_NATIVE_PIN XIANGSHAN_NATIVE_STATS"* ]] ||
+          die "outdated simulator: $sim does not support pinning and statistics. Refresh the cached harness:
+  python3 prepare_model.py graph-hosts \"${sim%/*}/partitions\" --generated \"$build_root/generated\"
+  cmake --build \"${sim%/*}\" --target cpphdl-XiangShan-sim"
+      fi
     fi
     args=("$image")
     ;;

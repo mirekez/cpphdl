@@ -130,6 +130,35 @@ divide the native 1-thread time by the native time at each thread count.
 Use `ROCKET64_NATIVE_PROFILE=1` to inspect dispatch timing in the native logs.
 For scaling measurements, avoid requesting more threads than available CPUs.
 
+### XiangShan native scaling
+
+From `firtool/tests/XiangShan`, compare the same native executable and RAM
+image with and without pinning. Use an idle host and repeat both settings.
+
+```sh
+export XIANGSHAN_THREADS=8 XIANGSHAN_WORKLOAD=full
+./.run_XiangShan_cpphdl-native-graph.sh
+XIANGSHAN_NATIVE_PIN=1 ./.run_XiangShan_cpphdl-native-graph.sh
+XIANGSHAN_NATIVE_STATS=1 ./.run_XiangShan_cpphdl-native-graph.sh
+```
+
+Both options default to off. On Linux, `XIANGSHAN_NATIVE_PIN=1` binds each
+lane of a multithreaded graph to a distinct physical core within the process
+CPU mask. It fails if there are not enough cores. This does not reserve CPUs
+against other jobs. `XIANGSHAN_NATIVE_STATS=1` reports serial and parallel
+steps (including reset) and cumulative active nodes per task for adaptive
+graphs. These are work counts, not timings. A zero serial count means forcing
+`CPPHDL_NATIVE_DISPATCH=parallel` would not change those dispatch decisions.
+
+For an existing default eight-thread build with unchanged generated model
+and toolchain, update just the harness before trying the new options:
+
+```sh
+dir=build/o2/threads-8/native-graph-branchless-scoped
+python3 prepare_model.py graph-hosts "$dir/partitions" --generated "$PWD/build/generated"
+cmake --build "$dir" --target cpphdl-XiangShan-sim
+```
+
 ## Current Measurements
 
 Measured on **2026-10-12**, on a four-vCPU Ryzen 5 5600H VM. Each executable was
